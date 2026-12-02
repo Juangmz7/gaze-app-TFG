@@ -3,8 +3,10 @@ package com.app.notificationservice.shared.infrastructure.rabbitmq.listener;
 import java.time.Instant;
 import java.util.UUID;
 
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 
+import com.app.notificationservice.shared.infrastructure.events.EventMessage;
 import com.app.notificationservice.shared.infrastructure.rabbitmq.config.RabbitMQProperties;
 import com.app.notificationservice.shared.infrastructure.repository.ProcessedEventsRepository;
 
@@ -13,6 +15,7 @@ import com.app.notificationservice.shared.infrastructure.repository.ProcessedEve
  * {@code processed_events} and the envelope checks every consumed event needs. Event-specific
  * validation lives in each listener, next to the event it checks.
  */
+@Slf4j
 public abstract class AbstractRabbitMQListenerSupport {
 
     private final ProcessedEventsRepository processedEventsRepository;
@@ -27,6 +30,15 @@ public abstract class AbstractRabbitMQListenerSupport {
 
     protected final boolean isEventAlreadyProcessed(UUID eventId, UUID correlationId) {
         return processedEventsRepository.existsById(eventId);
+    }
+
+    /** {@link #isEventAlreadyProcessed}, logging the skipped duplicate at WARN. */
+    protected final boolean isDuplicateEvent(UUID eventId, UUID correlationId) {
+        if (isEventAlreadyProcessed(eventId, correlationId)) {
+            log.warn("Detected duplicate event {} with correlationId {}, skipping", eventId, correlationId);
+            return true;
+        }
+        return false;
     }
 
     protected final void setEventAsProcessed(UUID eventId, UUID correlationId, String eventType) {
@@ -50,6 +62,37 @@ public abstract class AbstractRabbitMQListenerSupport {
         }
         if (occurredAt == null) {
             throw new IllegalArgumentException("event.occurredAt must not be null");
+        }
+    }
+
+    protected final void validateEventEnvelope(EventMessage event) {
+        validateEventEnvelope(
+                event,
+                event != null ? event.id() : null,
+                event != null ? event.correlationId() : null,
+                event != null ? event.occurredAt() : null
+        );
+    }
+
+    /** Fails with IllegalArgumentException (straight to the DLQ) when a required event field is missing. */
+    protected final void requireField(Object value, String fieldName) {
+        if (value == null) {
+            throw new IllegalArgumentException(String.format("event.%s must not be null", fieldName));
+        }
+    }
+
+    /** Like {@link #requireField}, also rejecting blank text. */
+    protected final void requireText(String value, String fieldName) {
+        requireField(value, fieldName);
+        if (value.isBlank()) {
+            throw new IllegalArgumentException(String.format("event.%s must not be blank", fieldName));
+        }
+    }
+
+    /** Fails with IllegalArgumentException when both users of a relationship event are the same. */
+    protected final void requireDistinctUsers(Object userId, Object otherUserId, String relationship) {
+        if (userId.equals(otherUserId)) {
+            throw new IllegalArgumentException(String.format("event %s users must be different", relationship));
         }
     }
 
