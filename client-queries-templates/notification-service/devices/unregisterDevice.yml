@@ -1,0 +1,22 @@
+info:
+  name: unregisterDevice
+  type: http
+  seq: 2
+
+http:
+  method: DELETE
+  url: https://api.dev.192-168-1-135.sslip.io/api/notifications/devices
+  body:
+    type: json
+    data: |-
+      {
+        "token": "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
