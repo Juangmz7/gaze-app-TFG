@@ -4,7 +4,7 @@
 The `infra/local` directory contains the foundational Docker Compose stack (local development only; Keycloak and the containerized microservices live in `infra/local/app/compose.yaml`) required to run the backing services for the microservice architecture. It defines and orchestrates the databases and the message broker.
 
 ## Packages used
-- **PostgreSQL (`postgres:16-alpine`):** A lightweight, relational database serving as the persistence layer for Keycloak.
+- **PostgreSQL (`postgres:16-alpine`):** A lightweight, relational database serving as the persistence layer for Keycloak and for the Spring services (`social_postgres`, `post_command_postgres`, `notification_postgres` on host port `5437`).
 - **Keycloak (`./keycloak/Dockerfile`, service in `app/compose.yaml`):** Custom build of Keycloak that includes RabbitMQ event publishing capabilities.
 - **RabbitMQ (`rabbitmq:4.3-management-alpine`):** The message broker for asynchronous communication.
 - **RabbitMQ Init (`./rabbitmq/Dockerfile`):** A Python-based utility container that connects to RabbitMQ on startup and configures default exchanges.
