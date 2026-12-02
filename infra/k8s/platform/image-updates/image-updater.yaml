@@ -46,6 +46,14 @@ spec:
             helm:
               name: image.repository
               tag: image.tag
+    - namePattern: "notification-service-*"
+      images:
+        - alias: notification-service
+          imageName: docker.io/juangmz7/notification-service:latest
+          manifestTargets:
+            helm:
+              name: image.repository
+              tag: image.tag
     - namePattern: "keycloak-*"
       images:
         - alias: keycloak

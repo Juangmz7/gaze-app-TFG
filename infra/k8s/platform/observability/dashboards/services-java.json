@@ -1,7 +1,7 @@
 {
   "uid": "gaze-services-java",
   "title": "Services: Java",
-  "description": "post-command-service and social-service (Spring Boot, Micrometer over OTLP). Pick the service at the top.",
+  "description": "post-command-service, social-service and notification-service (Spring Boot, Micrometer over OTLP). Pick the service at the top.",
   "tags": [
     "gaze",
     "service"
@@ -22,7 +22,7 @@
         "type": "custom",
         "name": "service",
         "label": "Service",
-        "query": "post-command-service,social-service",
+        "query": "post-command-service,social-service,notification-service",
         "options": [
           {
             "text": "post-command-service",
@@ -33,6 +33,11 @@
             "text": "social-service",
             "value": "social-service",
             "selected": true
+          },
+          {
+            "text": "notification-service",
+            "value": "notification-service",
+            "selected": true
           }
         ],
         "multi": true,
@@ -41,11 +46,13 @@
           "selected": true,
           "text": [
             "post-command-service",
-            "social-service"
+            "social-service",
+            "notification-service"
           ],
           "value": [
             "post-command-service",
-            "social-service"
+            "social-service",
+            "notification-service"
           ]
         }
       },

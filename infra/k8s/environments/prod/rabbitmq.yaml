@@ -32,6 +32,9 @@ users:
   - name: recommendation-service
     password: CHANGE_ME
     permissions: { configure: ".*", write: ".*", read: ".*" }
+  - name: notification-service
+    password: CHANGE_ME
+    permissions: { configure: ".*", write: ".*", read: ".*" }
   - name: keycloak
     password: CHANGE_ME
     permissions: { configure: "^$", write: "^x\\.auth\\.events$", read: "^$" }
@@ -42,4 +45,5 @@ networkPolicy:
     - post-command-service-prod
     - post-query-service-prod
     - recommendation-service-prod
+    - notification-service-prod
     - keycloak-prod

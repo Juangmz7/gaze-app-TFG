@@ -1,0 +1,64 @@
+# notification-service: prod environment (disabled in the ApplicationSet until AKS).
+# Spring "prod" profile (application-prod.yaml): every endpoint comes from
+# env vars. Hosts marked CHANGE_ME are provisioned with the AKS migration.
+
+environment: prod
+
+env:
+  SPRING_PROFILES_ACTIVE: prod
+  POSTGRES_HOST: CHANGE_ME.postgres.database.azure.com
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: notification_service_db
+  RABBITMQ_HOST: rabbitmq.rabbitmq-prod.svc.cluster.local
+  RABBITMQ_PORT: "5672"
+  KEYCLOAK_ISSUER_URI: https://auth.gaze.localhost/realms/auth-service
+  SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak-service.keycloak-prod.svc.cluster.local:8080/realms/auth-service/protocol/openid-connect/certs
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://gaze-collector.observability.svc.cluster.local:4318
+  OTEL_SAMPLING_PROBABILITY: "0.1"
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=prod
+
+# Created by External Secrets from Vault. Required keys:
+#   POSTGRES_USER, POSTGRES_PASSWORD, RABBITMQ_USER, RABBITMQ_PASSWORD,
+#   RABBITMQ_AMQP_URI (amqp://user:pass@rabbitmq.rabbitmq-prod.svc.cluster.local:5672/, for KEDA)
+existingSecret: notification-service
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 768Mi
+  limits:
+    memory: 1536Mi
+
+httpRoute:
+  parentRef:
+    namespace: gateway-prod
+  hostnames:
+    - api.gaze.localhost
+
+autoscaling:
+  minReplicas: 2
+  maxReplicas: 10
+
+networkPolicy:
+  gatewayNamespace: gateway-prod
+  egress:
+    - name: rabbitmq
+      namespace: rabbitmq-prod
+      podLabels:
+        app.kubernetes.io/component: rabbitmq
+      ports: [5672]
+    - name: keycloak (JWKS)
+      namespace: keycloak-prod
+      podLabels:
+        app.kubernetes.io/managed-by: keycloak-operator
+      ports: [8080]
+    - name: otel-collector
+      namespace: observability
+      podLabels:
+        app.kubernetes.io/component: opentelemetry-collector
+      ports: [4317, 4318]
+  externalEgress:
+    # TODO(aks): narrow to the private endpoint of the managed database.
+    - name: postgres
+      cidr: 10.0.0.0/8
+      ports: [5432]

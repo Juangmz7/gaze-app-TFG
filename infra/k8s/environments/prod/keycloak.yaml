@@ -58,3 +58,4 @@ networkPolicy:
     - social-service-prod
     - post-command-service-prod
     - post-query-service-prod
+    - notification-service-prod

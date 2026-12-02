@@ -128,4 +128,4 @@ networkPolicy:
   # service 8081).
   controlPlaneNamespace: envoy-gateway-system
   # Container ports of the backends the proxies may reach.
-  backendPorts: [8080, 8081, 8082]
+  backendPorts: [8080, 8081, 8082, 8083]

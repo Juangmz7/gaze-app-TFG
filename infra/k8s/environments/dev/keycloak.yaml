@@ -52,3 +52,4 @@ networkPolicy:
     - social-service-dev
     - post-command-service-dev
     - post-query-service-dev
+    - notification-service-dev

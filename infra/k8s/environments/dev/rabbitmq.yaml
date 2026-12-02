@@ -18,6 +18,9 @@ users:
   - name: recommendation-service
     password: super_secret_recommendation_service_rabbitmq_password_123
     permissions: { configure: ".*", write: ".*", read: ".*" }
+  - name: notification-service
+    password: super_secret_notification_service_rabbitmq_password_123
+    permissions: { configure: ".*", write: ".*", read: ".*" }
   # Keycloak only publishes auth events.
   - name: keycloak
     password: super_secret_keycloak_rabbitmq_password_123
@@ -29,4 +32,5 @@ networkPolicy:
     - post-command-service-dev
     - post-query-service-dev
     - recommendation-service-dev
+    - notification-service-dev
     - keycloak-dev
