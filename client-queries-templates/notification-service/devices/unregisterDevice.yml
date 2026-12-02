@@ -10,7 +10,7 @@ http:
     type: json
     data: |-
       {
-        "token": "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"
+        "token": "<fcm-registration-token>"
       }
   auth: inherit
 

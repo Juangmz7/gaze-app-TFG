@@ -1,9 +1,9 @@
 # Notification Service
 
 ## Overview
-In-app notification inbox and push delivery of the platform (Java 25, Spring Boot 4, GraalVM native image). It consumes the domain events of `social-service` (`x.user.events`) and `post-command-service` (`x.post.events`), keeps its own read models of users and content in PostgreSQL, creates notifications (follows, likes, comments, replies, shares, collab requests) and delivers each one as a push notification to the recipient's registered devices through a provider-agnostic port (no push provider is integrated yet). It uses the same **Domain-Driven Design** / **Hexagonal Architecture** (Domain, Application, Infrastructure layers) as `post-command-service`.
+In-app notification inbox and push delivery of the platform (Java 25, Spring Boot 4, GraalVM native image). It consumes the domain events of `social-service` (`x.user.events`) and `post-command-service` (`x.post.events`), keeps its own read models of users and content in PostgreSQL, creates notifications (follows, likes, comments, replies, shares, collab requests) and delivers each one as a push notification to the recipient's registered devices through a provider-agnostic port, implemented with **Firebase Cloud Messaging** (Firebase Admin SDK) for Android and iOS. It uses the same **Domain-Driven Design** / **Hexagonal Architecture** (Domain, Application, Infrastructure layers) as `post-command-service`.
 
-Current state (task 69): the inbox is filled from domain events; devices register their push tokens (`PUT`/`DELETE /api/notifications/devices`) and every new notification is queued as one push delivery per active device. The push provider is not chosen yet: with `notifications.push.enabled=false` (the default) nothing leaves the service and deliveries are closed as `SKIPPED`. Listing and marking as read come later.
+Current state (task 70): the inbox is filled from domain events; devices register their FCM registration tokens (`PUT`/`DELETE /api/notifications/devices`) and every new notification is queued as one push delivery per active device and sent through Firebase Cloud Messaging when `notifications.push.enabled=true` (the dev cluster). With `false` (the default, and `infra/local`) nothing leaves the service and deliveries are closed as `SKIPPED`. Listing and marking as read come later.
 
 ## Domains
 - **Shared** (present): transactional outbox (`OutboxRelay`, `ImmediateOutboxSender`, `OutboxDestinationResolver`, `EventPublisher`), processed events (`ProcessedEventsRepository.insertIfAbsent`), RabbitMQ configuration (listener retry/DLQ policy, publisher confirms and returns, `__TypeId__` mapping), OAuth2 resource server security and the shared `ApiErrorResponse`, ShedLock, OpenTelemetry and the native-image runtime hints.
@@ -34,10 +34,10 @@ Authenticated with the Keycloak JWT; the user is always the token's subject. Any
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `PUT /api/notifications/devices` | `{"token": "<push token>", "platform": "IOS" \| "ANDROID"}` | `200 {"deviceId": "<uuid>"}`. Idempotent: the same token always keeps its `deviceId`. A token registered by another user moves to the caller (shared phone, re-login) and becomes active again. |
+| `PUT /api/notifications/devices` | `{"token": "<FCM registration token>", "platform": "IOS" \| "ANDROID"}` | `200 {"deviceId": "<uuid>"}`. Idempotent: the same token always keeps its `deviceId`. A token registered by another user moves to the caller (shared phone, re-login) and becomes active again. |
 | `DELETE /api/notifications/devices` | `{"token": "<push token>"}` | `204`, also when the caller has no device with that token (another user's device is never touched). Call it on logout. |
 
-Errors use the shared body (`errorCode`): `400 invalid_device_token` when the token is missing, blank, longer than 2048 characters, contains whitespace or anything other than visible ASCII; `400 VALIDATION_ERROR` when `platform` is missing or unknown; `401 INVALID_JWT` without a valid token. The token is opaque (the service never parses it) and is never logged in full.
+Errors use the shared body (`errorCode`): `400 invalid_device_token` when the token is missing, blank, longer than 2048 characters, contains whitespace or anything other than visible ASCII; `400 VALIDATION_ERROR` when `platform` is missing or unknown; `401 INVALID_JWT` without a valid token. The token is opaque (the service never parses it) and is never logged in full. It must be an **FCM registration token on both platforms** (see "Push provider" below); an Expo push token (`ExponentPushToken[...]`) is accepted by the endpoint but its first push fails with `INVALID_TOKEN` and the device is deactivated.
 
 ## Push delivery
 Each notification created from an event is queued as one `push_deliveries` row per **active** device of the recipient, in the same transaction as the notification (a crash cannot lose them; a recipient without devices gets the notification and no delivery). After commit the immediate dispatcher sends them on the application task executor; the scheduled dispatcher (every `notifications.push.dispatcher.fixed-delay-ms`) sends whatever is left: retries that became due, deliveries whose process stopped before sending, and `PROCESSING` rows whose lease (`lock-timeout`) expired. Claims use `FOR UPDATE SKIP LOCKED`, so several instances never send the same delivery. The provider is never called inside a database transaction or on a RabbitMQ listener thread.
@@ -52,20 +52,41 @@ Right before sending, the dispatcher re-reads the delivery: if the notification 
 | `PERMANENT_FAILURE` | `FAILED` |
 | `SKIPPED` (disabled sender) | `SKIPPED` |
 
+FCM answers map to these results as follows. `UNREGISTERED` and `SENDER_ID_MISMATCH` give `INVALID_TOKEN`. `INVALID_ARGUMENT` and `THIRD_PARTY_AUTH_ERROR` give `PERMANENT_FAILURE`; the second is logged at ERROR, because it means the APNs key of the Firebase project is missing or wrong. `UNAVAILABLE`, `INTERNAL`, `QUOTA_EXCEEDED`, timeouts, I/O errors and any unknown code give `RETRYABLE_FAILURE`. `last_error` holds only the code (`fcm UNREGISTERED`, `fcm I/O error DEADLINE_EXCEEDED`), never FCM's message.
+
 `SENT`, `FAILED` and `SKIPPED` rows older than `notifications.push.retention.period` are deleted by a daily ShedLock job.
 
-**Payload for the mobile app** (what a provider adapter will deliver; the provider and the app's push library are not chosen yet):
+**Payload for the mobile app** (one FCM v1 message per device):
 
 | Field | Content |
 |---|---|
 | title | `New follower`, `New like` (post or comment), `New comment`, `New reply`, `New repost`, `Collaboration request`, `Request accepted`, `Request declined` |
 | body | `{actor} started following you`, `{actor} liked your post`, `{actor} commented: {preview}`, `{actor} replied to your comment: {preview}`, `{actor} liked your comment: {preview}`, `{actor} reposted your post`, `{actor} wants to join {collabTitle}`, `{actor} accepted your request to join {collabTitle}`, `{actor} declined your request to join {collabTitle}`. `{actor}` is the current username (`Someone` if unknown); previews and titles are cut at 100 characters with `…`; without a preview the text ends after the verb (`{actor} commented on your post`). |
 | badge | the recipient's unread notification count |
-| collapse / thread key | `post:{postId}` (likes, comments, replies, comment likes, reposts), `collab:{collabId}` (collab requests and answers), `user:{actorId}` (follows): the device groups pushes about the same target |
+| collapse / thread key | `post:{postId}` (likes, comments, replies, comment likes, reposts), `collab:{collabId}` (collab requests and answers), `user:{actorId}` (follows). Android: notification `tag` (a new push **replaces** the previous one with the same key in the tray) and `collapse_key` (only collapses messages still queued while the device is offline). iOS: `thread-id` (groups them in Notification Center) and the `apns-collapse-id` header (replaces). |
 | data | `notificationId`, `type` (the notification type), `actorId`, and only those present of `postId`, `commentId`, `collabId` (all strings), for the deep link |
-| time to live | `notifications.push.ttl` |
+| time to live | `notifications.push.ttl`: Android `ttl`, iOS `apns-expiration` (now + ttl, epoch seconds) |
+| Android | `priority: high` |
+| iOS | `aps.badge` = unread count, `aps.sound: default` |
 
 The payload never carries emails, picture URLs or signed URLs.
+
+## Push provider (Firebase Cloud Messaging)
+The adapter (`push/infrastructure/fcm`) sends with the Firebase Admin SDK (`firebase-admin` 9.12.0) to FCM's HTTP v1 API; iOS goes through FCM's APNs bridge, so the service has a single provider for both platforms.
+
+**For the mobile team (Expo / React Native):**
+- Register the **FCM registration token** on both platforms, never an Expo push token: `ExponentPushToken[...]` only works with Expo's push service, which this backend does not call.
+- The app needs Firebase configured (`google-services.json` on Android, `GoogleService-Info.plist` on iOS, through a development build: Expo Go cannot do this). For example `@react-native-firebase/messaging` (`messaging().getToken()`, also on iOS) or `expo-notifications` `getDevicePushTokenAsync()`. On Android that call returns the FCM token. On iOS it returns the raw APNs token, which FCM does not accept: use the Firebase SDK's token there.
+- Send the token with `PUT /api/notifications/devices` at login and whenever it refreshes (`onTokenRefresh`), and `DELETE` it at logout.
+- iOS: the **APNs authentication key** (.p8) must be uploaded to the Firebase project (Project settings > Cloud Messaging); without it FCM answers `THIRD_PARTY_AUTH_ERROR` and every iOS push fails.
+- Read `data` for the deep link and use the collapse key behaviour above (one tray entry per post / collab / follower).
+
+**Enabling it** (`notifications.push.enabled=true`, env `NOTIFICATIONS_PUSH_ENABLED`; it is read at startup, so it also works in the native image):
+1. Create a Firebase project, add the Android and iOS apps, upload the APNs key, and create a service account key (Project settings > Service accounts > Generate new private key). It is a secret: never commit it, never put it in an image or an env var value.
+2. Kubernetes: `kubectl -n notification-service-dev create secret generic notification-service-fcm --from-file=service-account.json=<path to the key>`. The chart mounts it read-only at `/var/run/secrets/fcm/service-account.json` (`FCM_CREDENTIALS_PATH`). Set `FCM_PROJECT_ID` in `values-dev.yaml` to the project id. The dev values already enable push and allow HTTPS egress to Google. Prod: the same Secret from External Secrets / Vault, see `values-prod.yaml`.
+3. Local (`infra/local/app`): copy the key to `infra/local/app/secrets/fcm/service-account.json` (git-ignored; `chmod 644`, the container runs as uid 10001), set `NOTIFICATIONS_PUSH_ENABLED=true` and `FCM_PROJECT_ID` in `infra/local/.env`. From the IDE, export `NOTIFICATIONS_PUSH_ENABLED`, `FCM_CREDENTIALS_PATH` and `FCM_PROJECT_ID`.
+
+With push enabled and a missing or unreadable key file, no project id, or a project id that differs from the key's `project_id`, the service stops at startup with an error naming `notifications.push.fcm.credentials-path` / `project-id`. With push disabled, no Firebase code runs and no credentials are read. Tests never call FCM: they use a fake gateway or the SDK on a mock HTTP transport.
 
 ## Consumed events
 | Queue | Exchange | Routing keys |
@@ -80,7 +101,7 @@ Each queue has its DLQ (`<queue>.dlq`). An invalid message (missing field, malfo
 1. **Copy of post-command-service's mechanisms**: the shared kernel is the same code, renamed to `com.app.notificationservice`, so both services behave the same (outbox, idempotency, retries, security, observability).
 2. **Event-Driven**: every published event goes through the outbox (`x.notification.events`); every consumed event is deduplicated by its message id in `processed_events`.
 3. **Local read models**: recipients are resolved from this service's own PostgreSQL projections, never by calling another service.
-4. **Native image**: built with GraalVM like post-command-service; keys that decide which beans exist live in `application.yaml`.
+4. **Native image**: built with GraalVM like post-command-service; keys that decide which beans exist live in `application.yaml`. The push sender is chosen at startup instead, so `NOTIFICATIONS_PUSH_ENABLED` works in the native image. `FcmRuntimeHints` registers the SDK's JSON model classes for reflection.
 
 ## How to run locally
 1. Start the backing services from `infra/local` (`docker compose up -d`): PostgreSQL `notification_postgres` (host port `5437`, database `notification_service_db`, user `notification_user`, password `NOTIFICATION_POSTGRES_PASSWORD` in `infra/local/.env`), RabbitMQ and Grafana LGTM; Keycloak from `infra/local/app/compose.yaml`.
@@ -102,8 +123,11 @@ Each queue has its DLQ (`<queue>.dlq`). An invalid message (missing field, malfo
 | `spring.security.oauth2.resourceserver.jwt.jwk-set-uri` (`KEYCLOAK_JWK_SET_URI`) | Keycloak's local JWKS URL | Where the signing keys are fetched. |
 | `outbox.relay.fixed-delay-ms` | `40000` | Delay of the scheduled outbox relay (recovery path; the immediate send runs after each commit). |
 | `outbox.cleanup.cron` | `0 0 3 * * *` | Deletion of processed outbox rows older than 7 days. |
-| `notifications.push.enabled` | `false` | No push provider yet: `false` closes every delivery as `SKIPPED` (no provider call, no provider configuration). Must stay in `application.yaml` (it decides which sender bean exists in the native image). |
-| `notifications.push.ttl` | `PT24H` | Time-to-live handed to the provider. |
+| `notifications.push.enabled` (`NOTIFICATIONS_PUSH_ENABLED`) | `false` | `true`: send through Firebase Cloud Messaging (credentials required). `false`: every delivery is closed as `SKIPPED`, no Firebase initialization, no credentials read. Read at startup (not a build-time condition), so the native image can be switched by env var. |
+| `notifications.push.fcm.credentials-path` (`FCM_CREDENTIALS_PATH`) | empty | Path of the Firebase service-account JSON (a mounted secret file). Required when enabled. |
+| `notifications.push.fcm.project-id` (`FCM_PROJECT_ID`) | empty | Firebase project the messages are sent through. Required when enabled. |
+| `notifications.push.fcm.connect-timeout` / `read-timeout` | `PT5S` / `PT10S` | FCM HTTP timeouts (the read timeout is also the write timeout). The SDK itself retries an HTTP 503 up to 4 times, honouring `Retry-After`, before the dispatcher's back-off applies. |
+| `notifications.push.ttl` | `PT24H` | Time-to-live handed to FCM. |
 | `notifications.push.dispatcher.fixed-delay-ms` / `initial-delay-ms` | `10000` / `10000` | Scheduled (recovery) dispatcher. |
 | `notifications.push.dispatcher.batch-size` | `100` | Deliveries claimed per scheduled run (and per notification on the immediate path). |
 | `notifications.push.dispatcher.max-attempts` | `5` | Attempts before a retryable failure becomes `FAILED`. |
@@ -123,4 +147,4 @@ Each queue has its DLQ (`<queue>.dlq`). An invalid message (missing field, malfo
 ## Deployment
 - Docker: `Dockerfile` (GraalVM native image, multi-stage, non-root, `/app/notification-service`).
 - CI: `.github/workflows/notification-service-ci.yml` (tests on every push and PR, native build on PRs, push of `docker.io/juangmz7/notification-service` on `main`).
-- Kubernetes: `infra/k8s/services/notification-service/values{,-dev,-prod}.yaml`, routed at `/api/notifications`.
+- Kubernetes: `infra/k8s/services/notification-service/values{,-dev,-prod}.yaml`, routed at `/api/notifications`. The Secret `notification-service-fcm` (key `service-account.json`) is mounted read-only through the chart's `secretVolumes`; push is enabled in dev (`NOTIFICATIONS_PUSH_ENABLED`, `FCM_PROJECT_ID`, HTTPS egress to Google APIs) and stays off in prod until its Firebase project exists.
