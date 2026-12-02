@@ -12,6 +12,7 @@ import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import tools.jackson.databind.json.JsonMapper;
 
+import com.app.notificationservice.device.domain.exception.InvalidDeviceTokenException;
 import com.app.notificationservice.shared.domain.exception.DomainException;
 import com.app.notificationservice.shared.infrastructure.entity.OutboxEvent;
 
@@ -100,6 +101,23 @@ class ApiExceptionHandlerTest {
 
         assertThat(json.writeValueAsString(ApiErrorCode.NOT_FOUND)).isEqualTo("\"NOT_FOUND\"");
         assertThat(json.writeValueAsString(ApiErrorCode.INVALID_JWT)).isEqualTo("\"INVALID_JWT\"");
+    }
+
+    @Test
+    void shouldMapAnInvalidDeviceTokenToBadRequestWithItsFeatureCode() {
+        var response = apiExceptionHandler.handleInvalidDeviceTokenException(
+                new InvalidDeviceTokenException("Device token must not be blank"), request());
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().getErrorCode()).isEqualTo(ApiErrorCode.INVALID_DEVICE_TOKEN);
+        assertThat(response.getBody().getMessage()).isEqualTo("Device token must not be blank");
+    }
+
+    @Test
+    void shouldSerializeFeatureErrorCodesInSnakeCase() {
+        var json = JsonMapper.builder().build();
+
+        assertThat(json.writeValueAsString(ApiErrorCode.INVALID_DEVICE_TOKEN)).isEqualTo("\"invalid_device_token\"");
     }
 
     private static MockHttpServletRequest request() {
