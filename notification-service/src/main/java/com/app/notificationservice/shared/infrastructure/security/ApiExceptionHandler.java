@@ -21,6 +21,7 @@ import org.springframework.web.method.annotation.HandlerMethodValidationExceptio
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import com.app.notificationservice.device.domain.exception.InvalidDeviceTokenException;
 import com.app.notificationservice.shared.domain.exception.DomainException;
 
 @Slf4j
@@ -82,6 +83,15 @@ public class ApiExceptionHandler {
             HttpServletRequest request) {
 
         return buildErrorResponse(HttpStatus.BAD_REQUEST, ApiErrorCode.BAD_REQUEST, exception.getMessage(), request);
+    }
+
+    @ExceptionHandler(InvalidDeviceTokenException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvalidDeviceTokenException(
+            InvalidDeviceTokenException exception,
+            HttpServletRequest request) {
+
+        return buildErrorResponse(
+                HttpStatus.BAD_REQUEST, ApiErrorCode.INVALID_DEVICE_TOKEN, exception.getMessage(), request);
     }
 
     @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
