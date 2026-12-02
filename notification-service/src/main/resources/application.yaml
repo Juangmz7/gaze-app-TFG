@@ -1,0 +1,102 @@
+# Keys that decide which beans exist live here, not only in a profile: the native
+# image evaluates those conditions once, at build time with no profile, and the
+# same image runs with dev and prod. The defaults are the dev values; prod
+# overrides them from its environment.
+
+# --- Application identity (also the default OpenTelemetry service.name) ---
+spring:
+  application:
+    name: notification-service
+  threads:
+    virtual:
+      enabled: true
+  jpa:
+    open-in-view: false
+  # --- OAuth2 Resource Server (downloads the Keycloak JWKS to validate tokens) ---
+  # Both are set so the image always builds the JWK-set decoder: the clusters give the
+  # public issuer (checked against each token's "iss") plus Keycloak's in-cluster JWKS URL,
+  # since the public host is not reachable from the pods.
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${KEYCLOAK_ISSUER_URI:http://localhost:8080/realms/auth-service}
+          jwk-set-uri: ${KEYCLOAK_JWK_SET_URI:http://localhost:8080/realms/auth-service/protocol/openid-connect/certs}
+  # --- RabbitMQ publisher confirms (required by the outbox relay) ---
+  rabbitmq:
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    # Bounds each connection attempt (default 60 s): keeps relay cycles and the
+    # immediate send short, well under the outbox lock timeout.
+    connection-timeout: 5s
+
+# --- Outbox relay ---
+outbox:
+  relay:
+    fixed-delay-ms: 40000
+  cleanup:
+    cron: "0 0 3 * * *"
+
+# --- Push notifications ---
+# No push provider yet: true only once a task adds a PushNotificationSender adapter.
+notifications:
+  push:
+    enabled: false
+
+# --- RabbitMQ Bindings ---
+# Queues, bindings and routing keys are added with the listeners that consume them.
+rabbitmq:
+  exchange:
+    user:
+      events: x.user.events
+    post:
+      events: x.post.events
+    notification:
+      events: x.notification.events
+
+# --- Actuator (Kubernetes probes: /actuator/health/liveness and /readiness) ---
+management:
+  # --- OpenTelemetry (OTLP HTTP export of traces and logs) ---
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+    logging:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/logs
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  # Histogram buckets, so that Grafana can compute p50/p95/p99. Without them a
+  # timer only exports its count and sum. The expected range bounds how many
+  # buckets each series gets.
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        hikaricp.connections.acquire: true
+        hikaricp.connections.usage: true
+        spring.rabbitmq.listener: true
+        spring.data.repository.invocations: true
+        jvm.gc.pause: true
+      minimum-expected-value:
+        http.server.requests: 1ms
+        hikaricp.connections.acquire: 1ms
+        hikaricp.connections.usage: 1ms
+        spring.rabbitmq.listener: 1ms
+        spring.data.repository.invocations: 1ms
+        jvm.gc.pause: 1ms
+      maximum-expected-value:
+        http.server.requests: 30s
+        hikaricp.connections.acquire: 30s
+        hikaricp.connections.usage: 60s
+        spring.rabbitmq.listener: 120s
+        spring.data.repository.invocations: 30s
+        jvm.gc.pause: 10s
