@@ -23,6 +23,11 @@ env:
   MANAGEMENT_OPENTELEMETRY_LOGGING_EXPORT_OTLP_ENDPOINT: http://gaze-collector.observability.svc.cluster.local:4318/v1/logs
   MANAGEMENT_OTLP_METRICS_EXPORT_URL: http://gaze-collector.observability.svc.cluster.local:4318/v1/metrics
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=dev
+  # --- Push: Firebase Cloud Messaging (Secret notification-service-fcm required) ---
+  NOTIFICATIONS_PUSH_ENABLED: "true"
+  # Project id of the dev Firebase project (the human creates it, see
+  # docs/notification-service.md "Push provider").
+  FCM_PROJECT_ID: CHANGE_ME-firebase-dev-project-id
 
 # Local development values only (same as application-dev.yaml). Moved to
 # Vault together with the prod values.
@@ -66,3 +71,9 @@ networkPolicy:
     - name: postgres (5437)
       cidr: 10.42.0.1/32
       ports: [5437]
+    # Firebase Cloud Messaging and the Google OAuth token endpoint
+    # (fcm.googleapis.com, oauth2.googleapis.com: public, HTTPS only).
+    - name: google apis (fcm, oauth2)
+      cidr: 0.0.0.0/0
+      except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports: [443]

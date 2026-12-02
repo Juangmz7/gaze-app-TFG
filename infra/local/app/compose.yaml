@@ -157,7 +157,15 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://notification-postgres:5432/${NOTIFICATION_POSTGRES_DB:-notification_service_db}
       SPRING_DATASOURCE_USERNAME: ${NOTIFICATION_POSTGRES_USER:-notification_user}
       SPRING_DATASOURCE_PASSWORD: ${NOTIFICATION_POSTGRES_PASSWORD}
+      # Push (Firebase Cloud Messaging), off by default: see .env_template. The key is a
+      # git-ignored local file mounted read-only, never an env var value.
+      NOTIFICATIONS_PUSH_ENABLED: ${NOTIFICATIONS_PUSH_ENABLED:-false}
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      FCM_CREDENTIALS_PATH: /run/secrets/fcm/service-account.json
       <<: [*spring-rabbitmq, *keycloak-jwt, *spring-otlp]
+    volumes:
+      # Relative to this file: infra/local/app/secrets/fcm (git-ignored)
+      - ./secrets/fcm:/run/secrets/fcm:ro
     ports:
       # application-dev.yaml sets server.port=8083; the host port defaults to 8084 because
       # post-query-service is published on the host's 8083.
