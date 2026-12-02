@@ -38,10 +38,32 @@ outbox:
     cron: "0 0 3 * * *"
 
 # --- Push notifications ---
-# No push provider yet: true only once a task adds a PushNotificationSender adapter.
+# No push provider yet: true only once a task adds a PushNotificationSender adapter
+# (false = DisabledPushNotificationSender closes every delivery as SKIPPED). It decides
+# which sender bean exists, so it must stay in this file (native image).
 notifications:
   push:
     enabled: false
+    ttl: PT24H
+    # Scheduled (recovery) dispatcher; the immediate dispatch runs after each commit.
+    # No ShedLock: claims use FOR UPDATE SKIP LOCKED.
+    dispatcher:
+      fixed-delay-ms: 10000
+      initial-delay-ms: 10000
+      batch-size: 100
+      max-attempts: 5
+      lock-timeout: PT60S
+      initial-backoff: PT30S
+      max-backoff: PT30M
+    # Deletes SENT / FAILED / SKIPPED deliveries older than `period`, daily at 03:30;
+    # each run deletes at most batch-size * max-batches-per-run rows.
+    retention:
+      cron: "0 30 3 * * *"
+      period: P7D
+      lock-at-most-for: PT55M
+      lock-at-least-for: PT5M
+      batch-size: 1000
+      max-batches-per-run: 50
 
 # --- RabbitMQ Bindings ---
 # Only routing keys with a handler are bound (see RabbitMQConfig).

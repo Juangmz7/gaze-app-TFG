@@ -100,6 +100,58 @@ CREATE INDEX IF NOT EXISTS idx_notifications_collab_id
 CREATE INDEX IF NOT EXISTS idx_notifications_actor_id
     ON notifications (actor_id);
 
+-- --- Devices (push tokens) ---
+-- A token belongs to one user at a time: registering a known token moves it to
+-- the caller (INSERT ... ON CONFLICT (token) DO UPDATE). active = false once the
+-- push provider rejected the token. Tokens are at most 2048 visible ASCII
+-- characters: a B-tree entry cannot exceed about 2700 bytes.
+CREATE TABLE IF NOT EXISTS user_devices (
+    id UUID NOT NULL,
+    user_id UUID NOT NULL,
+    token VARCHAR(2048) NOT NULL,
+    platform VARCHAR(16) NOT NULL,
+    active BOOLEAN NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    last_seen_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    deactivated_at TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT pk_user_devices PRIMARY KEY (id),
+    CONSTRAINT uk_user_devices_token UNIQUE (token)
+);
+
+-- Active devices of a recipient (enqueue of push deliveries)
+CREATE INDEX IF NOT EXISTS idx_user_devices_user_id
+    ON user_devices (user_id);
+
+-- --- Push deliveries ---
+-- One row per (notification, device), written in the notification's transaction
+-- and claimed like outbox_event: PENDING -> PROCESSING -> SENT, back to PENDING
+-- with a later next_attempt_at (retryable failure), FAILED or SKIPPED.
+-- No foreign keys: the notification (undo, block) or the device may be deleted
+-- first; the dispatcher then closes the delivery as SKIPPED.
+CREATE TABLE IF NOT EXISTS push_deliveries (
+    id UUID NOT NULL,
+    notification_id UUID NOT NULL,
+    device_id UUID NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    attempts INTEGER NOT NULL,
+    last_error TEXT,
+    locked_at TIMESTAMP WITH TIME ZONE,
+    next_attempt_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    sent_at TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT pk_push_deliveries PRIMARY KEY (id),
+    CONSTRAINT uk_push_deliveries_notification_device UNIQUE (notification_id, device_id)
+);
+
+-- The dispatchers only ever scan unfinished rows, by due time
+CREATE INDEX IF NOT EXISTS idx_push_deliveries_unfinished
+    ON push_deliveries (next_attempt_at)
+    WHERE status IN ('PENDING', 'PROCESSING');
+
+-- Retention of finished deliveries
+CREATE INDEX IF NOT EXISTS idx_push_deliveries_created_at
+    ON push_deliveries (created_at);
+
 -- --- Read model: users and blocks (x.user.events) ---
 -- picture_url is the bare blob URL (never signed). A deleted user stays as a
 -- DELETED tombstone. last_event_at = occurredAt of the last applied event: an
