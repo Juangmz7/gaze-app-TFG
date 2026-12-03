@@ -33,6 +33,8 @@
         <lombok-mapstruct-binding.version>0.2.0</lombok-mapstruct-binding.version>
         <shedlock.version>7.10.1</shedlock.version>
         <firebase-admin.version>9.12.0</firebase-admin.version>
+        <azure-storage-blob.version>12.30.0</azure-storage-blob.version>
+        <azure-identity.version>1.16.2</azure-identity.version>
     </properties>
     <dependencies>
         <dependency>
@@ -99,6 +101,19 @@
                     <artifactId>google-cloud-storage</artifactId>
                 </exclusion>
             </exclusions>
+        </dependency>
+        <dependency>
+            <!-- Read SAS of the media container (actor pictures, post covers), same SDK versions as
+                 social-service / post-command-service (shared/infrastructure/azure only) -->
+            <groupId>com.azure</groupId>
+            <artifactId>azure-storage-blob</artifactId>
+            <version>${azure-storage-blob.version}</version>
+        </dependency>
+        <dependency>
+            <!-- DefaultAzureCredential (AKS Workload Identity) for the user delegation key outside Azurite -->
+            <groupId>com.azure</groupId>
+            <artifactId>azure-identity</artifactId>
+            <version>${azure-identity.version}</version>
         </dependency>
         <dependency>
             <groupId>org.mapstruct</groupId>
@@ -199,10 +214,22 @@
                 </executions>
             </plugin>
             <plugin>
-                <!-- Native image build (mvn -Pnative native:compile, see the Dockerfile). No extra
-                     buildArgs: the Azure SDK exclusions of post-command-service are not needed here. -->
+                <!-- Native image build (mvn -Pnative native:compile, see the Dockerfile) -->
                 <groupId>org.graalvm.buildtools</groupId>
                 <artifactId>native-maven-plugin</artifactId>
+                <configuration>
+                    <buildArgs>
+                        <!-- Same as post-command-service: azure-core's native-image.properties
+                             initializes Logback, SLF4J and its environment configuration while
+                             the image is built, which breaks Spring Boot's logging. Only that
+                             file is excluded: azure-core's reflection, resource and proxy configs stay. -->
+                        <buildArg>--exclude-config</buildArg>
+                        <buildArg>.*/azure-core-[^/]*\.jar</buildArg>
+                        <buildArg>^/META-INF/native-image/com\.azure/azure-core/native-image\.properties$</buildArg>
+                        <!-- The one option of that file the SDK needs at run time -->
+                        <buildArg>-H:+AddAllCharsets</buildArg>
+                    </buildArgs>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
