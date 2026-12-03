@@ -40,10 +40,15 @@ public final class NotificationIntegrationSeeder {
     }
 
     public void seedUser(UUID userId, String username, String accountStatus) {
+        seedUser(userId, username, accountStatus, null);
+    }
+
+    /** A user with a (bare) profile picture URL, as social-service publishes it. */
+    public void seedUser(UUID userId, String username, String accountStatus, String pictureUrl) {
         jdbcTemplate.update("""
                 INSERT INTO users (user_id, username, picture_url, account_status, last_event_at)
-                VALUES (?, ?, NULL, ?, ?)
-                """, Objects.requireNonNull(userId), username, Objects.requireNonNull(accountStatus),
+                VALUES (?, ?, ?, ?, ?)
+                """, Objects.requireNonNull(userId), username, pictureUrl, Objects.requireNonNull(accountStatus),
                 Timestamp.from(Instant.parse("2026-01-01T00:00:00Z")));
     }
 
@@ -53,26 +58,40 @@ public final class NotificationIntegrationSeeder {
     }
 
     public void seedPost(UUID postId, UUID ownerId) {
+        seedPost(postId, ownerId, "caption", null);
+    }
+
+    /** A post with its caption and (bare) cover thumbnail URL, either may be null. */
+    public void seedPost(UUID postId, UUID ownerId, String caption, String coverThumbnailUrl) {
         jdbcTemplate.update("""
                 INSERT INTO posts (post_id, owner_id, caption, cover_thumbnail_url, deleted, last_event_at)
-                VALUES (?, ?, 'caption', NULL, false, ?)
-                """, Objects.requireNonNull(postId), Objects.requireNonNull(ownerId),
+                VALUES (?, ?, ?, ?, false, ?)
+                """, Objects.requireNonNull(postId), Objects.requireNonNull(ownerId), caption, coverThumbnailUrl,
                 Timestamp.from(Instant.parse("2026-01-01T00:00:00Z")));
     }
 
     public void seedComment(UUID commentId, UUID postId, UUID authorId, UUID replyTo) {
+        seedComment(commentId, postId, authorId, replyTo, "preview");
+    }
+
+    public void seedComment(UUID commentId, UUID postId, UUID authorId, UUID replyTo, String preview) {
         jdbcTemplate.update("""
                 INSERT INTO comments (comment_id, post_id, author_id, reply_to, preview, deleted, last_event_at)
-                VALUES (?, ?, ?, ?, 'preview', false, ?)
+                VALUES (?, ?, ?, ?, ?, false, ?)
                 """, Objects.requireNonNull(commentId), Objects.requireNonNull(postId),
-                Objects.requireNonNull(authorId), replyTo, Timestamp.from(Instant.parse("2026-01-01T00:00:00Z")));
+                Objects.requireNonNull(authorId), replyTo, preview,
+                Timestamp.from(Instant.parse("2026-01-01T00:00:00Z")));
     }
 
     public void seedCollab(UUID collabId, UUID ownerId) {
+        seedCollab(collabId, ownerId, "title");
+    }
+
+    public void seedCollab(UUID collabId, UUID ownerId, String title) {
         jdbcTemplate.update("""
                 INSERT INTO collabs (collab_id, owner_id, title, status, deleted, last_event_at)
-                VALUES (?, ?, 'title', 'OPEN', false, ?)
-                """, Objects.requireNonNull(collabId), Objects.requireNonNull(ownerId),
+                VALUES (?, ?, ?, 'OPEN', false, ?)
+                """, Objects.requireNonNull(collabId), Objects.requireNonNull(ownerId), title,
                 Timestamp.from(Instant.parse("2026-01-01T00:00:00Z")));
     }
 

@@ -2,6 +2,7 @@ package com.app.notificationservice.notification.infrastructure.repository;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -18,8 +19,104 @@ import com.app.notificationservice.notification.infrastructure.entity.Notificati
  * notifications written or deleted in that same transaction. Each step is its own statement on purpose:
  * under READ COMMITTED a statement sees what was committed before it started, so recomputing after the
  * group row is locked reads every notification of the transactions that held the lock before.
+ *
+ * <p>The inbox reads (task 72) are one statement each: the items of a page with their display data joined
+ * from the read models (LEFT JOINs, so a missing row reads as null columns), keyset on
+ * {@code (last_activity_at, id)} with a separate first-page query, never OFFSET.</p>
  */
 public interface NotificationGroupJpaRepository extends JpaRepository<NotificationGroupEntity, UUID> {
+
+    /**
+     * An inbox item and its display data. A DELETED actor reads like a missing one (no username, no
+     * picture): only a late event can leave one as the latest actor after the user-deleted cleanup.
+     */
+    String INBOX_ITEM_SELECT = """
+            SELECT grp.id AS id,
+                   grp.type AS type,
+                   grp.last_activity_at AS lastActivityAt,
+                   grp.read_at AS readAt,
+                   grp.latest_actor_id AS actorId,
+                   CASE WHEN actor.account_status = 'DELETED' THEN NULL ELSE actor.username END AS actorUsername,
+                   CASE WHEN actor.account_status = 'DELETED' THEN NULL ELSE actor.picture_url END
+                       AS actorPictureUrl,
+                   grp.actor_count AS actorCount,
+                   grp.post_id AS postId,
+                   post.caption AS postCaption,
+                   post.cover_thumbnail_url AS postCoverThumbnailUrl,
+                   grp.comment_id AS commentId,
+                   comment.preview AS commentPreview,
+                   grp.collab_id AS collabId,
+                   collab.title AS collabTitle
+              FROM notification_groups grp
+              LEFT JOIN users actor ON actor.user_id = grp.latest_actor_id
+              LEFT JOIN posts post ON post.post_id = grp.post_id
+              LEFT JOIN comments comment ON comment.comment_id = grp.comment_id
+              LEFT JOIN collabs collab ON collab.collab_id = grp.collab_id
+            """;
+
+    String INBOX_ORDER = """
+             ORDER BY grp.last_activity_at DESC, grp.id DESC
+             LIMIT :limit
+            """;
+
+    /** First inbox page, every category (idx_notification_groups_recipient_last_activity_at_id). */
+    @Transactional(readOnly = true)
+    @Query(value = INBOX_ITEM_SELECT + """
+             WHERE grp.recipient_id = :recipientId
+            """ + INBOX_ORDER, nativeQuery = true)
+    List<NotificationInboxItemProjection> findInboxFirstPage(@Param("recipientId") UUID recipientId,
+                                                             @Param("limit") int limit);
+
+    /** The inbox page after the cursor, every category. */
+    @Transactional(readOnly = true)
+    @Query(value = INBOX_ITEM_SELECT + """
+             WHERE grp.recipient_id = :recipientId
+               AND (grp.last_activity_at, grp.id) < (:sortedAt, :id)
+            """ + INBOX_ORDER, nativeQuery = true)
+    List<NotificationInboxItemProjection> findInboxPageAfter(@Param("recipientId") UUID recipientId,
+                                                             @Param("sortedAt") Instant sortedAt,
+                                                             @Param("id") UUID id,
+                                                             @Param("limit") int limit);
+
+    /** First inbox page of one category (idx_notification_groups_recipient_category_last_activity_at_id). */
+    @Transactional(readOnly = true)
+    @Query(value = INBOX_ITEM_SELECT + """
+             WHERE grp.recipient_id = :recipientId
+               AND grp.category = :category
+            """ + INBOX_ORDER, nativeQuery = true)
+    List<NotificationInboxItemProjection> findInboxFirstPageByCategory(@Param("recipientId") UUID recipientId,
+                                                                       @Param("category") String category,
+                                                                       @Param("limit") int limit);
+
+    /** The inbox page of one category after the cursor. */
+    @Transactional(readOnly = true)
+    @Query(value = INBOX_ITEM_SELECT + """
+             WHERE grp.recipient_id = :recipientId
+               AND grp.category = :category
+               AND (grp.last_activity_at, grp.id) < (:sortedAt, :id)
+            """ + INBOX_ORDER, nativeQuery = true)
+    List<NotificationInboxItemProjection> findInboxPageAfterByCategory(@Param("recipientId") UUID recipientId,
+                                                                       @Param("category") String category,
+                                                                       @Param("sortedAt") Instant sortedAt,
+                                                                       @Param("id") UUID id,
+                                                                       @Param("limit") int limit);
+
+    /** One item, only when it belongs to the recipient. */
+    @Transactional(readOnly = true)
+    @Query(value = INBOX_ITEM_SELECT + """
+             WHERE grp.id = :id
+               AND grp.recipient_id = :recipientId
+            """, nativeQuery = true)
+    Optional<NotificationInboxItemProjection> findInboxItem(@Param("recipientId") UUID recipientId,
+                                                            @Param("id") UUID id);
+
+    /** Unread items of the recipient (partial index idx_notification_groups_recipient_unread). */
+    @Transactional(readOnly = true)
+    @Query(value = """
+            SELECT COUNT(*) FROM notification_groups
+             WHERE recipient_id = :recipientId AND read_at IS NULL
+            """, nativeQuery = true)
+    long countUnread(@Param("recipientId") UUID recipientId);
 
     /**
      * Inserts the group with the notification as its only member, or takes the row lock of the existing
@@ -99,4 +196,36 @@ public interface NotificationGroupJpaRepository extends JpaRepository<Notificati
                AND NOT EXISTS (SELECT 1 FROM notifications member WHERE member.group_id = grp.id)
             """, nativeQuery = true)
     int deleteEmpty(@Param("groupIds") UUID[] groupIds);
+
+    interface NotificationInboxItemProjection {
+        UUID getId();
+
+        String getType();
+
+        Instant getLastActivityAt();
+
+        Instant getReadAt();
+
+        UUID getActorId();
+
+        String getActorUsername();
+
+        String getActorPictureUrl();
+
+        Integer getActorCount();
+
+        UUID getPostId();
+
+        String getPostCaption();
+
+        String getPostCoverThumbnailUrl();
+
+        UUID getCommentId();
+
+        String getCommentPreview();
+
+        UUID getCollabId();
+
+        String getCollabTitle();
+    }
 }

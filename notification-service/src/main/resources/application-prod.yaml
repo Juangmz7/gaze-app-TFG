@@ -52,6 +52,17 @@ spring:
         jwt:
           issuer-uri: ${KEYCLOAK_ISSUER_URI}
 
+# --- Azure Blob Storage (read SAS of actor pictures and post covers) ---
+# Same account and container as post-command-service and social-service. No account key: SAS are
+# signed with a user delegation key fetched through Workload Identity (DefaultAzureCredential),
+# once per read-sas-window.
+azure:
+  storage:
+    account-url: ${AZURE_STORAGE_ACCOUNT_URL}
+    container: ${AZURE_STORAGE_CONTAINER}
+    read-sas-window: ${MEDIA_READ_SAS_WINDOW:PT24H}
+    use-account-key: false
+
 # --- Server ---
 server:
   port: 8083
