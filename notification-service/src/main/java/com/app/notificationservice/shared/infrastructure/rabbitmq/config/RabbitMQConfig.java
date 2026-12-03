@@ -3,6 +3,9 @@ package com.app.notificationservice.shared.infrastructure.rabbitmq.config;
 import lombok.RequiredArgsConstructor;
 import org.aopalliance.aop.Advice;
 import org.springframework.amqp.AmqpRejectAndDontRequeueException;
+import org.springframework.amqp.core.Binding;
+import org.springframework.amqp.core.BindingBuilder;
+import org.springframework.amqp.core.Declarable;
 import org.springframework.amqp.core.Declarables;
 import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.Queue;
@@ -22,27 +25,88 @@ import org.springframework.boot.amqp.autoconfigure.SimpleRabbitListenerContainer
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.ImportRuntimeHints;
 import org.springframework.core.retry.RetryPolicy;
 
 import java.time.Duration;
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import com.app.notificationservice.notification.infrastructure.events.CollabClosedEvent;
+import com.app.notificationservice.notification.infrastructure.events.CollabDeletedEvent;
+import com.app.notificationservice.notification.infrastructure.events.CollabJoinRequestAcceptedEvent;
+import com.app.notificationservice.notification.infrastructure.events.CollabJoinRequestCreatedEvent;
+import com.app.notificationservice.notification.infrastructure.events.CollabJoinRequestDeclinedEvent;
+import com.app.notificationservice.notification.infrastructure.events.CollabJoinRequestDeletedEvent;
+import com.app.notificationservice.notification.infrastructure.events.CollabOpenedEvent;
+import com.app.notificationservice.notification.infrastructure.events.CommentCreatedEvent;
+import com.app.notificationservice.notification.infrastructure.events.CommentDeletedEvent;
+import com.app.notificationservice.notification.infrastructure.events.CommentUpdatedEvent;
+import com.app.notificationservice.notification.infrastructure.events.PostCommentLikeCreatedEvent;
+import com.app.notificationservice.notification.infrastructure.events.PostCommentLikeDeletedEvent;
+import com.app.notificationservice.notification.infrastructure.events.PostCreatedEvent;
+import com.app.notificationservice.notification.infrastructure.events.PostDeletedEvent;
+import com.app.notificationservice.notification.infrastructure.events.PostLikeCreatedEvent;
+import com.app.notificationservice.notification.infrastructure.events.PostLikeDeletedEvent;
+import com.app.notificationservice.notification.infrastructure.events.PostShareDeletedEvent;
+import com.app.notificationservice.notification.infrastructure.events.PostSharedEvent;
+import com.app.notificationservice.notification.infrastructure.events.PostUpdatedEvent;
+import com.app.notificationservice.notification.infrastructure.events.UserBlockedEvent;
+import com.app.notificationservice.notification.infrastructure.events.UserDeletedEvent;
+import com.app.notificationservice.notification.infrastructure.events.UserFollowedEvent;
+import com.app.notificationservice.notification.infrastructure.events.UserRegisteredEvent;
+import com.app.notificationservice.notification.infrastructure.events.UserUnblockedEvent;
+import com.app.notificationservice.notification.infrastructure.events.UserUnfollowedEvent;
+import com.app.notificationservice.notification.infrastructure.events.UserUpdatedEvent;
+
 @Configuration
 @EnableConfigurationProperties(RabbitMQProperties.class)
 @RequiredArgsConstructor
+@ImportRuntimeHints(ConsumedEventRuntimeHints.class)
 public class RabbitMQConfig {
+
+    /** Every event class the listeners consume, registered by its simple class name (the producers' __TypeId__). */
+    static final List<Class<?>> CONSUMED_EVENT_TYPES = List.of(
+            // q.notification-service.user.fast / .slow (social-service events)
+            UserRegisteredEvent.class,
+            UserUpdatedEvent.class,
+            UserDeletedEvent.class,
+            UserBlockedEvent.class,
+            UserUnblockedEvent.class,
+            UserFollowedEvent.class,
+            UserUnfollowedEvent.class,
+            // q.notification-service.post (post-command-service events)
+            PostCreatedEvent.class,
+            PostUpdatedEvent.class,
+            PostDeletedEvent.class,
+            PostLikeCreatedEvent.class,
+            PostLikeDeletedEvent.class,
+            CommentCreatedEvent.class,
+            CommentUpdatedEvent.class,
+            CommentDeletedEvent.class,
+            PostCommentLikeCreatedEvent.class,
+            PostCommentLikeDeletedEvent.class,
+            PostSharedEvent.class,
+            PostShareDeletedEvent.class,
+            CollabOpenedEvent.class,
+            CollabClosedEvent.class,
+            CollabDeletedEvent.class,
+            CollabJoinRequestCreatedEvent.class,
+            CollabJoinRequestAcceptedEvent.class,
+            CollabJoinRequestDeclinedEvent.class,
+            CollabJoinRequestDeletedEvent.class
+    );
 
     private final RabbitMQProperties props;
 
-    /*
-     * Only the exchanges for now: the topic exchanges this service consumes from (x.user.events,
-     * x.post.events) and publishes to (x.notification.events), each with its dead-letter exchange.
-     * Queues, their DLQs and bindings are added with the listeners that consume them, through
-     * buildQueue/buildDlq (an outbox event published to an unbound routing key is returned as
-     * unroutable and marked PROCESSED by the OutboxRelay).
+    /**
+     * The topic exchanges this service consumes from (x.user.events, x.post.events) and publishes to
+     * (x.notification.events), each with its dead-letter exchange, plus the three consumed queues with
+     * their DLQs. Only routing keys with a handler are bound (an outbox event published to an unbound
+     * routing key is returned as unroutable and marked PROCESSED by the OutboxRelay).
      */
     @Bean
     public Declarables notificationServiceSchema() {
@@ -50,6 +114,10 @@ public class RabbitMQConfig {
         var userEventsExchangeName = props.getExchange().getUser().getEvents();
         var postEventsExchangeName = props.getExchange().getPost().getEvents();
         var notificationEventsExchangeName = props.getExchange().getNotification().getEvents();
+
+        var userFastQueueName = props.getQueue().getUser().getFast();
+        var userSlowQueueName = props.getQueue().getUser().getSlow();
+        var postQueueName = props.getQueue().getPost();
 
         var userEventsExchange = new TopicExchange(userEventsExchangeName);
         var userEventsDlx = new DirectExchange(deadLetterExchangeName(userEventsExchangeName));
@@ -60,14 +128,108 @@ public class RabbitMQConfig {
         var notificationEventsExchange = new TopicExchange(notificationEventsExchangeName);
         var notificationEventsDlx = new DirectExchange(deadLetterExchangeName(notificationEventsExchangeName));
 
-        return new Declarables(
+        Queue userFastQueue = buildQueue(userFastQueueName, userEventsExchangeName);
+        Queue userFastDlq = buildDlq(userFastQueueName);
+
+        Queue userSlowQueue = buildQueue(userSlowQueueName, userEventsExchangeName);
+        Queue userSlowDlq = buildDlq(userSlowQueueName);
+
+        Queue postQueue = buildQueue(postQueueName, postEventsExchangeName);
+        Queue postDlq = buildDlq(postQueueName);
+
+        var declarables = new ArrayList<Declarable>(List.of(
                 userEventsExchange,
                 userEventsDlx,
                 postEventsExchange,
                 postEventsDlx,
                 notificationEventsExchange,
-                notificationEventsDlx
+                notificationEventsDlx,
+
+                userFastQueue,
+                userFastDlq,
+                userSlowQueue,
+                userSlowDlq,
+                postQueue,
+                postDlq,
+
+                // --- DLQ bindings: one per queue, keyed off the queue name (not any single rk) ---
+                BindingBuilder
+                        .bind(userFastDlq)
+                        .to(userEventsDlx)
+                        .with(deadLetterRoutingKey(userFastQueueName)),
+
+                BindingBuilder
+                        .bind(userSlowDlq)
+                        .to(userEventsDlx)
+                        .with(deadLetterRoutingKey(userSlowQueueName)),
+
+                BindingBuilder
+                        .bind(postDlq)
+                        .to(postEventsDlx)
+                        .with(deadLetterRoutingKey(postQueueName))
+        ));
+
+        declarables.addAll(bindings(userFastQueue, userEventsExchange, userFastRoutingKeys()));
+        declarables.addAll(bindings(userSlowQueue, userEventsExchange, userSlowRoutingKeys()));
+        declarables.addAll(bindings(postQueue, postEventsExchange, postRoutingKeys()));
+
+        return new Declarables(declarables);
+    }
+
+    // --- user.fast queue: creations and updates ---
+    List<String> userFastRoutingKeys() {
+        var user = props.getRk().getUser();
+        return List.of(
+                user.getRegistered(),
+                user.getUpdated(),
+                user.getBlock().getCreated(),
+                user.getFollow().getCreated()
         );
+    }
+
+    // --- user.slow queue: deletions ---
+    List<String> userSlowRoutingKeys() {
+        var user = props.getRk().getUser();
+        return List.of(
+                user.getDeleted(),
+                user.getBlock().getDeleted(),
+                user.getFollow().getDeleted()
+        );
+    }
+
+    // --- post queue: every post event in one queue, so a post is projected before its likes/comments ---
+    List<String> postRoutingKeys() {
+        var post = props.getRk().getPost();
+        var comment = post.getComment();
+        var collab = post.getCollab();
+        return List.of(
+                post.getCreated(),
+                post.getUpdated(),
+                post.getDeleted(),
+                post.getLike().getCreated(),
+                post.getLike().getDeleted(),
+                comment.getCreated(),
+                comment.getUpdated(),
+                comment.getDeleted(),
+                comment.getLike().getCreated(),
+                comment.getLike().getDeleted(),
+                post.getShare().getCreated(),
+                post.getShare().getDeleted(),
+                collab.getOpened().getPostCreated(),
+                collab.getOpened().getExistingPost(),
+                collab.getClosed(),
+                collab.getDeleted(),
+                collab.getRequest().getCreated(),
+                collab.getRequest().getAccepted(),
+                collab.getRequest().getDeclined(),
+                collab.getRequest().getDeleted()
+        );
+    }
+
+    private static List<Binding> bindings(Queue queue, TopicExchange exchange, List<String> routingKeys) {
+        return routingKeys.stream()
+                .map(routingKey -> BindingBuilder.bind(queue).to(exchange).with(routingKey))
+                .toList();
     }
 
     Queue buildQueue(String queueName, String exchangeName) {
@@ -155,18 +317,17 @@ public class RabbitMQConfig {
          * Class-level @RabbitListener beans pick a @RabbitHandler from the __TypeId__ header.
          * The producers' outbox relays (post-command-service, social-service) set it to the
          * event's simple class name, so map those logical ids to this service's own classes.
-         * Empty until the first listener is added: each consumed event class goes in here.
          */
         var typeMapper = new DefaultJacksonJavaTypeMapper();
         typeMapper.setTrustedPackages("*");
-        typeMapper.setIdClassMapping(typeIds());
+        typeMapper.setIdClassMapping(typeIds(CONSUMED_EVENT_TYPES));
         converter.setJavaTypeMapper(typeMapper);
 
         return converter;
     }
 
-    private static Map<String, Class<?>> typeIds(Class<?>... types) {
-        return Arrays.stream(types).collect(Collectors.toMap(Class::getSimpleName, Function.identity()));
+    private static Map<String, Class<?>> typeIds(List<Class<?>> types) {
+        return types.stream().collect(Collectors.toMap(Class::getSimpleName, Function.identity()));
     }
 
     @Bean

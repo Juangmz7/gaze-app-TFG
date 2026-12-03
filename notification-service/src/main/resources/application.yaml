@@ -44,8 +44,14 @@ notifications:
     enabled: false
 
 # --- RabbitMQ Bindings ---
-# Queues, bindings and routing keys are added with the listeners that consume them.
+# Only routing keys with a handler are bound (see RabbitMQConfig).
 rabbitmq:
+  queue:
+    user:
+      fast: q.notification-service.user.fast
+      slow: q.notification-service.user.slow
+    post: q.notification-service.post
+
   exchange:
     user:
       events: x.user.events
@@ -53,6 +59,49 @@ rabbitmq:
       events: x.post.events
     notification:
       events: x.notification.events
+
+  rk:
+    # --- user (social-service) ---
+    user:
+      registered: rk.user.registered
+      updated: rk.user.updated
+      deleted: rk.user.deleted
+      follow:
+        created: rk.user.follow.created
+        deleted: rk.user.follow.deleted
+      block:
+        created: rk.user.block.created
+        deleted: rk.user.block.deleted
+
+    # --- post (post-command-service) ---
+    post:
+      created: rk.post.created
+      updated: rk.post.updated
+      deleted: rk.post.deleted
+      like:
+        created: rk.post.like.created
+        deleted: rk.post.like.deleted
+      share:
+        created: rk.post.share.created
+        deleted: rk.post.share.deleted
+      comment:
+        created: rk.post.comment.created
+        updated: rk.post.comment.updated
+        deleted: rk.post.comment.deleted
+        like:
+          created: rk.post.comment.like.created
+          deleted: rk.post.comment.like.deleted
+      collab:
+        opened:
+          post-created: rk.post.collab.opened.post-created
+          existing-post: rk.post.collab.opened.existing-post
+        closed: rk.post.collab.closed
+        deleted: rk.post.collab.deleted
+        request:
+          created: rk.post.collab.request.created
+          accepted: rk.post.collab.request.accepted
+          declined: rk.post.collab.request.declined
+          deleted: rk.post.collab.request.deleted
 
 # --- Actuator (Kubernetes probes: /actuator/health/liveness and /readiness) ---
 management:

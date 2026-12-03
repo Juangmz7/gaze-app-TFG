@@ -65,6 +65,33 @@ class NotificationProductionSchemaValidationIT {
     }
 
     @Test
+    void shouldCreateTheNotificationKeysAndIndexesTheInboxAndTheCleanupsRelyOn() {
+        applySchemaPatch(SCHEMA);
+
+        assertThat(indexDefinition("notifications", "uk_notifications_source_event_recipient"))
+                .contains("UNIQUE", "(source_event_id, recipient_id)");
+        assertThat(indexDefinition("notifications", "uk_notifications_recipient_dedup_key"))
+                .contains("UNIQUE", "(recipient_id, dedup_key)");
+        assertThat(indexDefinition("notifications", "idx_notifications_recipient_created_at_id"))
+                .contains("(recipient_id, created_at DESC, id DESC)");
+        assertThat(indexDefinition("notifications", "idx_notifications_recipient_unread"))
+                .contains("(recipient_id)", "WHERE (read_at IS NULL)");
+        assertThat(indexDefinition("notifications", "idx_notifications_post_id")).contains("(post_id)");
+        assertThat(indexDefinition("notifications", "idx_notifications_comment_id")).contains("(comment_id)");
+        assertThat(indexDefinition("notifications", "idx_notifications_collab_id")).contains("(collab_id)");
+        assertThat(indexDefinition("notifications", "idx_notifications_actor_id")).contains("(actor_id)");
+        assertThat(indexDefinition("comments", "idx_comments_reply_to")).contains("(reply_to)");
+        assertThat(indexDefinition("blocks", "pk_blocks")).contains("(blocker_id, blocked_id)");
+    }
+
+    @Test
+    void shouldNotDeclareForeignKeysTowardsTheReadModels() {
+        applySchemaPatch(SCHEMA);
+
+        assertThat(foreignKeyCount()).isZero();
+    }
+
+    @Test
     void shouldRecreateAMissingTableBeforeProductionValidationPasses() {
         applySchemaPatch(SCHEMA);
         execute("DROP TABLE shedlock");
@@ -98,6 +125,19 @@ class NotificationProductionSchemaValidationIT {
             return resultSet.getString("indexdef");
         } catch (java.sql.SQLException exception) {
             throw new IllegalStateException("Failed to inspect index " + indexName, exception);
+        }
+    }
+
+    private int foreignKeyCount() {
+        try (Connection connection = connect();
+             Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(
+                     "SELECT COUNT(*) FROM information_schema.table_constraints "
+                             + "WHERE constraint_type = 'FOREIGN KEY'")) {
+            resultSet.next();
+            return resultSet.getInt(1);
+        } catch (java.sql.SQLException exception) {
+            throw new IllegalStateException("Failed to count foreign keys", exception);
         }
     }
 
