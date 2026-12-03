@@ -3,11 +3,11 @@
 ## Overview
 In-app notification inbox and push delivery of the platform (Java 25, Spring Boot 4, GraalVM native image). It consumes the domain events of `social-service` (`x.user.events`) and `post-command-service` (`x.post.events`), keeps its own read models of users and content in PostgreSQL, creates notifications (follows, likes, comments, replies, shares, collab requests) and delivers each one as a push notification to the recipient's registered devices through a provider-agnostic port, implemented with **Firebase Cloud Messaging** (Firebase Admin SDK) for Android and iOS. It uses the same **Domain-Driven Design** / **Hexagonal Architecture** (Domain, Application, Infrastructure layers) as `post-command-service`.
 
-Current state (task 72): the inbox is filled from domain events and aggregated into inbox items (see "Inbox items (grouping)") and the app reads it page by page (`GET /api/notifications`, one item, unread count: see "Inbox endpoints"); devices register their FCM registration tokens (`PUT`/`DELETE /api/notifications/devices`) and every new notification is queued as one push delivery per active device and sent through Firebase Cloud Messaging when `notifications.push.enabled=true` (the dev cluster). With `false` (the default, and `infra/local`) nothing leaves the service and deliveries are closed as `SKIPPED`. Marking items as read comes later (task 73).
+Current state (task 73): the inbox is filled from domain events and aggregated into inbox items (see "Inbox items (grouping)"), the app reads it page by page (`GET /api/notifications`, one item, unread count: see "Inbox endpoints") and marks the selected items as read (`POST /api/notifications/read`: see "Mark as read"); devices register their FCM registration tokens (`PUT`/`DELETE /api/notifications/devices`) and every new notification is queued as one push delivery per active device and sent through Firebase Cloud Messaging when `notifications.push.enabled=true` (the dev cluster). With `false` (the default, and `infra/local`) nothing leaves the service and deliveries are closed as `SKIPPED`.
 
 ## Domains
 - **Shared** (present): transactional outbox (`OutboxRelay`, `ImmediateOutboxSender`, `OutboxDestinationResolver`, `EventPublisher`), processed events (`ProcessedEventsRepository.insertIfAbsent`), RabbitMQ configuration (listener retry/DLQ policy, publisher confirms and returns, `__TypeId__` mapping), OAuth2 resource server security and the shared `ApiErrorResponse`, ShedLock, OpenTelemetry and the native-image runtime hints; keyset pagination (`PageLimit`, `KeysetPosition`, `KeysetPage`, `KeysetCursorCodec`) and the media read-SAS signer (`MediaReadUrlSigner`, Azure adapter in `shared/infrastructure/azure`) since task 72.
-- **Notification** (present): the `Notification` aggregate (one factory per type, its `GroupKey`), the inbox items (`notification_groups`), `CreateNotificationUseCase` / `RemoveNotificationsUseCase`, one use case per source event that resolves the recipient, the three RabbitMQ listeners, and the inbox read side (`NotificationController`, `ListNotificationsUseCase`, `GetNotificationUseCase`, `CountUnreadNotificationsUseCase`).
+- **Notification** (present): the `Notification` aggregate (one factory per type, its `GroupKey`), the inbox items (`notification_groups`), `CreateNotificationUseCase` / `RemoveNotificationsUseCase`, one use case per source event that resolves the recipient, the three RabbitMQ listeners, the inbox read side (`NotificationController`, `ListNotificationsUseCase`, `GetNotificationUseCase`, `CountUnreadNotificationsUseCase`) and mark as read (`NotificationIds`, `MarkNotificationsReadUseCase`).
 - **User** (present): read model of users (username, bare picture URL, account status) and blocks.
 - **Content** (present): read model of posts (owner, caption, cover thumbnail), comments (post, author, replied comment, 100-character preview) and collabs (owner, title, status).
 - **Device** (present): push tokens of each user (`user_devices`), register / unregister endpoints, deactivation of tokens the provider rejects.
@@ -140,7 +140,7 @@ Item:
 
 | Field | Meaning |
 |---|---|
-| `id` | the inbox item (group) id: the id the app keeps, deduplicates by and will mark as read (task 73) |
+| `id` | the inbox item (group) id: the id the app keeps, deduplicates by and marks as read (`POST /api/notifications/read`) |
 | `type` | `FOLLOW`, `POST_LIKE`, `POST_COMMENT`, `COMMENT_REPLY`, `COMMENT_LIKE`, `POST_SHARE`, `COLLAB_REQUEST`, `COLLAB_REQUEST_ACCEPTED`, `COLLAB_REQUEST_DECLINED` |
 | `category` | `likes`, `comments`, `collaborations` or `other`: the filter that lists the item |
 | `createdAt` | ISO-8601 time of the item's **last activity** (what "time ago" shows; the list order) |
@@ -169,6 +169,26 @@ Errors use the shared body (`errorCode`): `400 invalid_filter` / `invalid_limit`
 | fields present per union member | every field present on every item, `null` when not applicable |
 | `createdAt` | the item's last activity (an item aggregates several notifications, see "Inbox items") |
 | `listNotifications({ filter, cursor })` | the same, plus optional `limit` (1..50, default 20); `unreadCount` counts every category whatever the filter |
+
+## Mark as read
+`POST /api/notifications/read`, authenticated like the inbox (`401 INVALID_JWT` without a token); only the caller's items can change. The app's "Mark all read" selection calls it with the ids of the items the user left ticked (`markNotificationsRead(ids)` in `src/api/endpoints/notifications.ts`). Request: `client-queries-templates/notification-service/inbox/markNotificationsRead.yml`.
+
+```json
+{ "ids": ["<item id>", "<item id>"], "upTo": "2026-12-03T10:15:30.123456Z" }
+```
+
+| Field | Meaning |
+|---|---|
+| `ids` | 1 to 100 entries, each an item `id` from the list (canonical UUID `8-4-4-4-12`, either case); duplicates are collapsed (the 100 counts entries as sent). Anything else: `400 invalid_notification_ids`, and nothing is marked |
+| `upTo` | optional ISO-8601 instant, default the server's now: the moment the client loaded those items. An item whose last activity is **after** `upTo` got activity the user has not seen (a new like reopened it and moved it to the top) and **stays unread**. A value after the server's now counts as now. Malformed: `400 VALIDATION_ERROR` |
+
+Answer `200 { "unreadCount": number }`: the new badge (the same count as `GET /api/notifications/unread-count`), so the app does not need another call. Ids of other users and unknown ids (an item removed meanwhile) are ignored without an error; repeating the call changes nothing and answers the same count. The ticked items are marked in one database statement whatever their number.
+
+For the mobile app:
+- `markNotificationsRead(ids)` should return the answer's `unreadCount` (today it returns `void` and the screen refetches); set the badge from it.
+- Send **`upTo` = the newest `createdAt` among the loaded items** (every page of the selection). It comes from the server's clock, so a phone clock that is behind cannot leave seen items unread, and any item that got new activity after the load has a later `createdAt` and stays unread.
+- A selection over several loaded pages can hold more than 100 ids: send it in chunks of 100 (the last answer has the final `unreadCount`).
+- After the call, an item that stayed unread because of new activity shows at the top with `read: false` on the next refresh; the optimistic update should not hide it.
 
 ## Media URLs (read SAS)
 Actor pictures and post covers are stored bare in the read models (`users.picture_url`, `posts.cover_thumbnail_url`), as social-service and post-command-service publish them, and are **read-signed on the way out** by `NotificationResponseMapper`, never stored, cached or logged signed. The signer is a copy of social-service's (`shared/infrastructure/azure`, Azure SDK `azure-storage-blob` / `azure-identity`, the same versions): `sp=r`, `sr=b`, HTTPS only unless the account is plain-HTTP Azurite, only URLs of the configured account and container (other URLs, and `null`, unchanged); fixed windows of `azure.storage.read-sas-window` (24 h) counted from the epoch, `st` = window start - 5 min, `se` = window start + 2 windows, so a URL is byte-identical for a whole window and the app's image cache keeps working. Signing is a local HMAC: Azurite signs with its well-known account key; in the cloud one user delegation key per window is fetched through Workload Identity (`DefaultAzureCredential`), the previous one is kept as a fallback and a failed fetch is retried at most every 30 s. The Azure SDK types stay in `shared/infrastructure/azure` (`AzureStorageIsolationTest`); the rest of the service uses the `MediaReadUrlSigner` port.

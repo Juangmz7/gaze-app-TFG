@@ -1,5 +1,6 @@
 package com.app.notificationservice.notification.infrastructure.repository;
 
+import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
 
@@ -9,6 +10,8 @@ import org.springframework.stereotype.Repository;
 import com.app.notificationservice.notification.application.repository.NotificationGroupRepository;
 import com.app.notificationservice.notification.domain.model.Notification;
 import com.app.notificationservice.notification.domain.model.valueobj.NotificationGroupId;
+import com.app.notificationservice.notification.domain.model.valueobj.NotificationIds;
+import com.app.notificationservice.notification.domain.model.valueobj.RecipientId;
 
 @Repository
 @RequiredArgsConstructor
@@ -48,5 +51,11 @@ public class NotificationGroupRepositoryImpl implements NotificationGroupReposit
         notificationGroupJpaRepository.lockAll(ids);
         notificationGroupJpaRepository.recompute(ids, false);
         return notificationGroupJpaRepository.deleteEmpty(ids);
+    }
+
+    @Override
+    public int markRead(RecipientId recipientId, NotificationIds ids, Instant upTo, Instant readAt) {
+        var groupIds = ids.values().stream().map(NotificationGroupId::value).toArray(UUID[]::new);
+        return notificationGroupJpaRepository.markRead(recipientId.value(), groupIds, upTo, readAt);
     }
 }
