@@ -142,6 +142,29 @@ services:
     networks:
       - infra_net
 
+  notification-service:
+    build:
+      context: ../../../notification-service
+      dockerfile: Dockerfile
+      args:
+        JAVA_VERSION: ${JAVA_VERSION:-25}
+    container_name: notification_service
+    restart: unless-stopped
+    environment:
+      # dev profile (ddl-auto=update); its localhost endpoints are overridden below.
+      SPRING_PROFILES_ACTIVE: dev
+      SPRING_APPLICATION_NAME: notification-service
+      SPRING_DATASOURCE_URL: jdbc:postgresql://notification-postgres:5432/${NOTIFICATION_POSTGRES_DB:-notification_service_db}
+      SPRING_DATASOURCE_USERNAME: ${NOTIFICATION_POSTGRES_USER:-notification_user}
+      SPRING_DATASOURCE_PASSWORD: ${NOTIFICATION_POSTGRES_PASSWORD}
+      <<: [*spring-rabbitmq, *keycloak-jwt, *spring-otlp]
+    ports:
+      # application-dev.yaml sets server.port=8083; the host port defaults to 8084 because
+      # post-query-service is published on the host's 8083.
+      - "127.0.0.1:${NOTIFICATION_SERVICE_PORT:-8084}:8083"
+    networks:
+      - infra_net
+
   post-query-service:
     build:
       # Repo root: the Go build needs go.work and common-packages/go-utils.

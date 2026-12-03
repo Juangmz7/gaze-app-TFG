@@ -1,0 +1,40 @@
+# Test Profile — notification-service
+# Activate with: --spring.profiles.active=test
+
+# Tests call the scheduled jobs directly; never let a cron fire mid-suite
+outbox:
+  cleanup:
+    cron: "-"
+
+notifications:
+  push:
+    enabled: false
+
+spring:
+  # --- JPA / Hibernate ---
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+        generate_statistics: true
+
+# --- Logging ---
+logging:
+  level:
+    root: INFO
+    com.app.notificationservice: DEBUG
+    org.springframework.web: DEBUG
+    org.springframework.security: DEBUG
+    org.springframework.security.oauth2: TRACE
+    org.hibernate.SQL: DEBUG
+    org.hibernate.orm.jdbc.bind: TRACE
+    org.springframework.amqp: DEBUG
+
+# --- OpenTelemetry ---
+management:
+  tracing:
+    export:
+      enabled: false

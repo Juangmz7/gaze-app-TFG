@@ -1,0 +1,65 @@
+# Development Profile — notification-service
+# Activate with: --spring.profiles.active=dev
+server:
+  port: 8083
+spring:
+  # --- PostgreSQL ---
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    url: jdbc:postgresql://localhost:5437/notification_service_db
+    username: notification_user
+    password: super_secret_notification_postgres_password_123
+    hikari:
+      pool-name: notification-service-hikari-pool-dev
+
+  # --- JPA / Hibernate ---
+  jpa:
+    hibernate:
+      ddl-auto: update
+
+  # --- RabbitMQ ---
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: admin
+    password: super_secret_rabbitmq_password_123
+
+  # --- Keycloak  ---
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:8080/realms/auth-service
+
+# --- Logging (verbose for debugging) ---
+logging:
+  level:
+    root: INFO
+    com.app.notificationservice: DEBUG
+    org.springframework.web: DEBUG
+    org.springframework.security: DEBUG
+    org.springframework.security.oauth2: DEBUG
+    org.hibernate.SQL: DEBUG
+    org.hibernate.orm.jdbc.bind: TRACE
+    org.springframework.amqp: DEBUG
+    # INFO: the SDK logs are console-only (see logback-spring.xml); DEBUG is just noise.
+    io.opentelemetry: INFO
+
+# --- OpenTelemetry (local Grafana LGTM stack) ---
+management:
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: http://localhost:4318/v1/traces
+    logging:
+      export:
+        otlp:
+          endpoint: http://localhost:4318/v1/logs
+  otlp:
+    metrics:
+      export:
+        url: http://localhost:4318/v1/metrics
+  tracing:
+    sampling:
+      probability: 1.0

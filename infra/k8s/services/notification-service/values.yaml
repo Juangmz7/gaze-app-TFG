@@ -1,0 +1,55 @@
+# notification-service: values shared by every environment.
+# Chart: infra/k8s/charts/microservice. Per-env overrides: values-<env>.yaml.
+
+image:
+  repository: docker.io/juangmz7/notification-service
+
+# application-dev.yaml and application-prod.yaml both set server.port=8083
+containerPort: 8083
+
+probes:
+  liveness:
+    path: /actuator/health/liveness
+  readiness:
+    path: /actuator/health/readiness
+  startup:
+    path: /actuator/health/liveness
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 1Gi
+
+env:
+  SPRING_APPLICATION_NAME: notification-service
+  # A native executable (see the Dockerfile): JAVA_TOOL_OPTIONS has no effect. Its
+  # heap is sized from the container's memory limit by itself.
+
+httpRoute:
+  enabled: true
+  pathPrefixes:
+    - /api/notifications
+
+autoscaling:
+  enabled: true
+  rabbitmq:
+    # Queues it will consume (docs/architecture of notification-service). They are
+    # declared by the service together with their listeners; until then KEDA reports
+    # these triggers as failing and the CPU trigger alone scales the Deployment.
+    # value = ready messages per replica before scaling out.
+    queues:
+      # Post, like, comment, share and collab events: each one can create a
+      # notification the recipient is waiting for.
+      - name: q.notification-service.post
+        value: "20"
+      # User read model and follows: new and updated users, blocks, new follows.
+      - name: q.notification-service.user.fast
+        value: "50"
+      # User deletions, unblocks and unfollows: cleanup, latency-tolerant.
+      - name: q.notification-service.user.slow
+        value: "300"
+  cpu:
+    enabled: true
+    utilization: "75"

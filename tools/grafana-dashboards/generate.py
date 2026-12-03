@@ -769,8 +769,9 @@ def java_services():
         logs_row(L)
 
     return service_dashboard("gaze-services-java", "Services: Java",
-                             "post-command-service and social-service (Spring Boot, Micrometer over OTLP). Pick the service at the top.",
-                             ["post-command-service", "social-service"], build)
+                             "post-command-service, social-service and notification-service (Spring Boot, Micrometer over OTLP). "
+                             "Pick the service at the top.",
+                             ["post-command-service", "social-service", "notification-service"], build)
 
 
 # ---- Go: OpenTelemetry Go SDK -----------------------------------------------
