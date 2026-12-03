@@ -3,11 +3,11 @@
 ## Overview
 In-app notification inbox and push delivery of the platform (Java 25, Spring Boot 4, GraalVM native image). It consumes the domain events of `social-service` (`x.user.events`) and `post-command-service` (`x.post.events`), keeps its own read models of users and content in PostgreSQL, creates notifications (follows, likes, comments, replies, shares, collab requests) and delivers each one as a push notification to the recipient's registered devices through a provider-agnostic port, implemented with **Firebase Cloud Messaging** (Firebase Admin SDK) for Android and iOS. It uses the same **Domain-Driven Design** / **Hexagonal Architecture** (Domain, Application, Infrastructure layers) as `post-command-service`.
 
-Current state (task 70): the inbox is filled from domain events; devices register their FCM registration tokens (`PUT`/`DELETE /api/notifications/devices`) and every new notification is queued as one push delivery per active device and sent through Firebase Cloud Messaging when `notifications.push.enabled=true` (the dev cluster). With `false` (the default, and `infra/local`) nothing leaves the service and deliveries are closed as `SKIPPED`. Listing and marking as read come later.
+Current state (task 71): the inbox is filled from domain events and aggregated into inbox items (see "Inbox items (grouping)"); devices register their FCM registration tokens (`PUT`/`DELETE /api/notifications/devices`) and every new notification is queued as one push delivery per active device and sent through Firebase Cloud Messaging when `notifications.push.enabled=true` (the dev cluster). With `false` (the default, and `infra/local`) nothing leaves the service and deliveries are closed as `SKIPPED`. Listing the inbox and marking items as read come later.
 
 ## Domains
 - **Shared** (present): transactional outbox (`OutboxRelay`, `ImmediateOutboxSender`, `OutboxDestinationResolver`, `EventPublisher`), processed events (`ProcessedEventsRepository.insertIfAbsent`), RabbitMQ configuration (listener retry/DLQ policy, publisher confirms and returns, `__TypeId__` mapping), OAuth2 resource server security and the shared `ApiErrorResponse`, ShedLock, OpenTelemetry and the native-image runtime hints.
-- **Notification** (present): the `Notification` aggregate (one factory per type), `CreateNotificationUseCase` / `RemoveNotificationsUseCase`, one use case per source event that resolves the recipient, and the three RabbitMQ listeners.
+- **Notification** (present): the `Notification` aggregate (one factory per type, its `GroupKey`), the inbox items (`notification_groups`), `CreateNotificationUseCase` / `RemoveNotificationsUseCase`, one use case per source event that resolves the recipient, and the three RabbitMQ listeners.
 - **User** (present): read model of users (username, bare picture URL, account status) and blocks.
 - **Content** (present): read model of posts (owner, caption, cover thumbnail), comments (post, author, replied comment, 100-character preview) and collabs (owner, title, status).
 - **Device** (present): push tokens of each user (`user_devices`), register / unregister endpoints, deactivation of tokens the provider rejects.
@@ -62,12 +62,12 @@ FCM answers map to these results as follows. `UNREGISTERED` and `SENDER_ID_MISMA
 |---|---|
 | title | `New follower`, `New like` (post or comment), `New comment`, `New reply`, `New repost`, `Collaboration request`, `Request accepted`, `Request declined` |
 | body | `{actor} started following you`, `{actor} liked your post`, `{actor} commented: {preview}`, `{actor} replied to your comment: {preview}`, `{actor} liked your comment: {preview}`, `{actor} reposted your post`, `{actor} wants to join {collabTitle}`, `{actor} accepted your request to join {collabTitle}`, `{actor} declined your request to join {collabTitle}`. `{actor}` is the current username (`Someone` if unknown); previews and titles are cut at 100 characters with `…`; without a preview the text ends after the verb (`{actor} commented on your post`). |
-| badge | the recipient's unread notification count |
+| badge | the recipient's number of unread inbox items |
 | collapse / thread key | `post:{postId}` (likes, comments, replies, comment likes, reposts), `collab:{collabId}` (collab requests and answers), `user:{actorId}` (follows). Android: notification `tag` (a new push **replaces** the previous one with the same key in the tray) and `collapse_key` (only collapses messages still queued while the device is offline). iOS: `thread-id` (groups them in Notification Center) and the `apns-collapse-id` header (replaces). |
 | data | `notificationId`, `type` (the notification type), `actorId`, and only those present of `postId`, `commentId`, `collabId` (all strings), for the deep link |
 | time to live | `notifications.push.ttl`: Android `ttl`, iOS `apns-expiration` (now + ttl, epoch seconds) |
 | Android | `priority: high` |
-| iOS | `aps.badge` = unread count, `aps.sound: default` |
+| iOS | `aps.badge` = unread inbox items, `aps.sound: default` |
 
 The payload never carries emails, picture URLs or signed URLs.
 
@@ -96,6 +96,31 @@ With push enabled and a missing or unreadable key file, no project id, or a proj
 | `q.notification-service.post` | `x.post.events` | `rk.post.created`, `.updated`, `.deleted`; `rk.post.like.created`/`.deleted`; `rk.post.comment.created`/`.updated`/`.deleted`; `rk.post.comment.like.created`/`.deleted`; `rk.post.share.created`/`.deleted`; `rk.post.collab.opened.post-created`/`.existing-post`, `rk.post.collab.closed`, `rk.post.collab.deleted`; `rk.post.collab.request.created`/`.accepted`/`.declined`/`.deleted` |
 
 Each queue has its DLQ (`<queue>.dlq`). An invalid message (missing field, malformed JSON, unknown `__TypeId__`) goes to the DLQ without side effects; an event about a post, comment or collab that is not projected yet is retried (2 retries) and then dead-lettered. The consumer classes keep the producers' simple class names (`__TypeId__`). `CommentUpdatedEvent` has no envelope: its id and correlation id are the AMQP message id and correlation id.
+
+## Inbox items (grouping)
+The inbox does not show one row per like or comment. It shows **inbox items** (`notification_groups`): every notification of the same recipient, the same type and the same group key is aggregated into one item, displayed as "userx and 4 others liked your post".
+
+| Type | Group key | Meaning |
+|---|---|---|
+| `POST_LIKE`, `POST_COMMENT`, `POST_SHARE` | `post:{postId}` | one item per post and type: likes, comments and reposts of the same post are three different items |
+| `COMMENT_REPLY` | `comment:{repliedCommentId}` | the replies to one of your comments |
+| `COMMENT_LIKE` | `comment:{commentId}` | the likes of one of your comments |
+| `FOLLOW` | `day:{yyyy-MM-dd}` (UTC day of the event) | the new followers of one day |
+| `COLLAB_REQUEST`, `COLLAB_REQUEST_ACCEPTED`, `COLLAB_REQUEST_DECLINED` | `notification:{notificationId}` | never grouped: each request keeps its own Accept / Decline |
+
+An item carries:
+- the latest actor and latest notification (by event time, then id) and the targets of that latest notification: `postId`; `commentId` = the latest comment or reply for `POST_COMMENT` / `COMMENT_REPLY` (the app deep-links to it), the liked comment for `COMMENT_LIKE`; `collabId`;
+- `actorCount`: how many distinct people did it and still do (a person commenting twice counts once);
+- `lastActivityAt`: the time of the newest notification (the inbox order);
+- `readAt` (null = unread) and its `category` (likes, comments, collaborations, other).
+
+Rules:
+- **A new activity** (a new like, comment, follow...) updates the item (latest actor, count, time), marks it **unread** again and moves it to the top.
+- **An undo or a removal** (unlike, unfollow, deleted comment / post / collab, block, deleted user) recomputes the item from the notifications that are left: the count drops, the latest actor and the time go back to the remaining ones, and the read state does not change. An item with nothing left is deleted.
+- An event delivered late (older than the item's last activity) is counted but does not become the latest actor or move the item.
+- **Read state lives on the item**, not on single notifications. The push badge is the number of unread items.
+
+The individual notifications stay stored: they decide undo and deduplication, and every item is recomputed from them in the same transaction (never a counter incremented by one), so redelivered, undone or concurrent events cannot make an item drift.
 
 ## Key Design Choices
 1. **Copy of post-command-service's mechanisms**: the shared kernel is the same code, renamed to `com.app.notificationservice`, so both services behave the same (outbox, idempotency, retries, security, observability).
@@ -142,7 +167,7 @@ Each queue has its DLQ (`<queue>.dlq`). An invalid message (missing field, malfo
 | prod: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SAMPLING_PROBABILITY` | required, `0.1` | OTLP HTTP export of traces, metrics and logs. |
 
 ## Schema
-`src/main/resources/db/schema/notification-service-prod.sql`: idempotent script applied before each prod deployment (prod validates the entities against it). Part 1 is the final shape (`CREATE ... IF NOT EXISTS`): `processed_events` (+ `idx_processed_events_correlation_id`), `outbox_event` (+ partial `idx_outbox_event_unfinished`) and `shedlock`, the same definitions as post-command-service; `notifications` (unique keys above, `idx_notifications_recipient_created_at_id`, partial `idx_notifications_recipient_unread`, indexes on `post_id`, `comment_id`, `collab_id`, `actor_id`); the read models `users`, `blocks`, `posts`, `comments` (+ `idx_comments_reply_to`) and `collabs`; `user_devices` (`uk_user_devices_token`, `idx_user_devices_user_id`) and `push_deliveries` (`uk_push_deliveries_notification_device`, partial `idx_push_deliveries_unfinished` on `next_attempt_at`, `idx_push_deliveries_created_at`), with no foreign keys between them. Read-model upserts never go backwards (`last_event_at`) and content deletions are soft. Part 2 holds the tracked migrations of later changes. `NotificationProductionSchemaValidationIT` applies it twice to an empty PostgreSQL and boots Hibernate with `validate`.
+`src/main/resources/db/schema/notification-service-prod.sql`: idempotent script applied before each prod deployment (prod validates the entities against it). Part 1 is the final shape (`CREATE ... IF NOT EXISTS`): `processed_events` (+ `idx_processed_events_correlation_id`), `outbox_event` (+ partial `idx_outbox_event_unfinished`) and `shedlock`, the same definitions as post-command-service; `notifications` (unique keys above, `group_id`, `idx_notifications_recipient_created_at_id`, indexes on `post_id`, `comment_id`, `collab_id`, `actor_id`, `group_id`); `notification_groups` (`uk_notification_groups_recipient_type_group_key`, `idx_notification_groups_recipient_last_activity_at_id`, `idx_notification_groups_recipient_category_last_activity_at_id`, partial `idx_notification_groups_recipient_unread`); the read models `users`, `blocks`, `posts`, `comments` (+ `idx_comments_reply_to`) and `collabs`; `user_devices` (`uk_user_devices_token`, `idx_user_devices_user_id`) and `push_deliveries` (`uk_push_deliveries_notification_device`, partial `idx_push_deliveries_unfinished` on `next_attempt_at`, `idx_push_deliveries_created_at`), with no foreign keys between them. Read-model upserts never go backwards (`last_event_at`) and content deletions are soft. Part 2 holds the tracked migrations of later changes. Task 71 adds `notifications.group_id`, backfills the groups of existing notifications (their read state comes from the old per-notification `read_at`: an item is read only when all its notifications were) and then drops `notifications.read_at` and `idx_notifications_recipient_unread`; re-running it changes nothing. `NotificationProductionSchemaValidationIT` applies it twice to an empty PostgreSQL and boots Hibernate with `validate`.
 
 ## Deployment
 - Docker: `Dockerfile` (GraalVM native image, multi-stage, non-root, `/app/notification-service`).
