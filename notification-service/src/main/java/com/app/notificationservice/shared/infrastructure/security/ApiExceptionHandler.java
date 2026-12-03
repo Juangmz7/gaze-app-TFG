@@ -22,7 +22,11 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import com.app.notificationservice.device.domain.exception.InvalidDeviceTokenException;
+import com.app.notificationservice.notification.domain.exception.InvalidNotificationFilterException;
+import com.app.notificationservice.notification.domain.exception.NotificationNotFoundException;
 import com.app.notificationservice.shared.domain.exception.DomainException;
+import com.app.notificationservice.shared.domain.exception.InvalidCursorException;
+import com.app.notificationservice.shared.domain.exception.InvalidPageLimitException;
 
 @Slf4j
 @RestControllerAdvice
@@ -92,6 +96,42 @@ public class ApiExceptionHandler {
 
         return buildErrorResponse(
                 HttpStatus.BAD_REQUEST, ApiErrorCode.INVALID_DEVICE_TOKEN, exception.getMessage(), request);
+    }
+
+    @ExceptionHandler(InvalidCursorException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvalidCursorException(
+            InvalidCursorException exception,
+            HttpServletRequest request) {
+
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, ApiErrorCode.INVALID_CURSOR, exception.getMessage(), request);
+    }
+
+    @ExceptionHandler(InvalidPageLimitException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvalidPageLimitException(
+            InvalidPageLimitException exception,
+            HttpServletRequest request) {
+
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, ApiErrorCode.INVALID_LIMIT, exception.getMessage(), request);
+    }
+
+    @ExceptionHandler(InvalidNotificationFilterException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvalidNotificationFilterException(
+            InvalidNotificationFilterException exception,
+            HttpServletRequest request) {
+
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, ApiErrorCode.INVALID_FILTER, exception.getMessage(), request);
+    }
+
+    /*
+     * Unknown id and another user's item alike: 404, never 403, so the existence of an item does not leak.
+     */
+    @ExceptionHandler(NotificationNotFoundException.class)
+    public ResponseEntity<ApiErrorResponse> handleNotificationNotFoundException(
+            NotificationNotFoundException exception,
+            HttpServletRequest request) {
+
+        return buildErrorResponse(
+                HttpStatus.NOT_FOUND, ApiErrorCode.NOTIFICATION_NOT_FOUND, exception.getMessage(), request);
     }
 
     @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
