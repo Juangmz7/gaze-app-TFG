@@ -64,6 +64,13 @@ notifications:
       lock-timeout: PT60S
       initial-backoff: PT30S
       max-backoff: PT30M
+    # One push per inbox item and burst: the first activity is pushed at once; later activity is coalesced
+    # into one trailing push due at max(last push + cooldown, min(now + quiet-period, first pending + max-wait)).
+    # quiet-period must not exceed max-wait.
+    grouping:
+      quiet-period: PT30S
+      max-wait: PT2M
+      cooldown: PT1M
     # Deletes SENT / FAILED / SKIPPED deliveries older than `period`, daily at 03:30;
     # each run deletes at most batch-size * max-batches-per-run rows.
     retention:

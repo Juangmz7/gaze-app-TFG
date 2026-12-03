@@ -21,9 +21,10 @@ import com.app.notificationservice.notification.domain.enums.NotificationType;
 
 /**
  * One inbox item: the notifications of the same recipient, type and group key aggregated ("alice and 3
- * others liked your post"). Every column but the key is recomputed from the group's notifications; the
- * targets are those of the latest one. read_at NULL = unread. The partial unread index lives in
- * notification-service-prod.sql (JPA cannot express it).
+ * others liked your post"). The aggregate columns are recomputed from the group's notifications; the
+ * targets are those of the latest one. read_at NULL = unread, written by mark-read. last_pushed_at = when a
+ * push of the item was last accepted by the provider, written by the push dispatcher. The partial unread
+ * index lives in notification-service-prod.sql (JPA cannot express it).
  */
 @Getter
 @Setter
@@ -90,6 +91,9 @@ public class NotificationGroupEntity {
 
     @Column(name = "read_at")
     private Instant readAt;
+
+    @Column(name = "last_pushed_at")
+    private Instant lastPushedAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

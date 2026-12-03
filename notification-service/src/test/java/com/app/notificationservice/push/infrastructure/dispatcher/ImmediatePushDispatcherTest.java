@@ -23,6 +23,9 @@ import static org.mockito.Mockito.when;
 class ImmediatePushDispatcherTest {
 
     private static final UUID NOTIFICATION_ID = UUID.randomUUID();
+    private static final UUID GROUP_ID = UUID.randomUUID();
+    private static final NotificationCreatedDomainEvent EVENT =
+            new NotificationCreatedDomainEvent(NOTIFICATION_ID, GROUP_ID);
 
     @Mock
     private DispatchPushDeliveriesUseCase dispatchPushDeliveriesUseCase;
@@ -30,34 +33,34 @@ class ImmediatePushDispatcherTest {
     private TaskExecutor taskExecutor;
 
     @Test
-    void shouldDispatchTheNotificationOnTheTaskExecutorNotOnTheCallingThread() {
+    void shouldDispatchTheInboxItemOnTheTaskExecutorNotOnTheCallingThread() {
         var dispatcher = new ImmediatePushDispatcher(dispatchPushDeliveriesUseCase, taskExecutor);
 
-        dispatcher.onNotificationCreated(new NotificationCreatedDomainEvent(NOTIFICATION_ID));
+        dispatcher.onNotificationCreated(EVENT);
 
         verify(taskExecutor).execute(any());
         verifyNoInteractions(dispatchPushDeliveriesUseCase);
     }
 
     @Test
-    void shouldRunTheDispatchOfThatNotificationWhenTheExecutorRunsTheTask() {
+    void shouldRunTheDispatchOfTheNotificationsInboxItemWhenTheExecutorRunsTheTask() {
         TaskExecutor runInline = Runnable::run;
         var dispatcher = new ImmediatePushDispatcher(dispatchPushDeliveriesUseCase, runInline);
 
-        dispatcher.onNotificationCreated(new NotificationCreatedDomainEvent(NOTIFICATION_ID));
+        dispatcher.onNotificationCreated(EVENT);
 
-        verify(dispatchPushDeliveriesUseCase).dispatchNotification(NOTIFICATION_ID);
+        verify(dispatchPushDeliveriesUseCase).dispatchGroup(GROUP_ID);
     }
 
     @Test
     void shouldLeaveTheDeliveriesToTheScheduledDispatcherWhenTheDispatchFails() {
         TaskExecutor runInline = Runnable::run;
         var dispatcher = new ImmediatePushDispatcher(dispatchPushDeliveriesUseCase, runInline);
-        when(dispatchPushDeliveriesUseCase.dispatchNotification(NOTIFICATION_ID))
+        when(dispatchPushDeliveriesUseCase.dispatchGroup(GROUP_ID))
                 .thenThrow(new IllegalStateException("database down"));
 
         assertThatNoException().isThrownBy(
-                () -> dispatcher.onNotificationCreated(new NotificationCreatedDomainEvent(NOTIFICATION_ID)));
+                () -> dispatcher.onNotificationCreated(EVENT));
     }
 
     @Test
@@ -66,6 +69,6 @@ class ImmediatePushDispatcherTest {
         doThrow(new TaskRejectedException("shutting down")).when(taskExecutor).execute(any());
 
         assertThatNoException().isThrownBy(
-                () -> dispatcher.onNotificationCreated(new NotificationCreatedDomainEvent(NOTIFICATION_ID)));
+                () -> dispatcher.onNotificationCreated(EVENT));
     }
 }

@@ -9,6 +9,7 @@ import org.springframework.context.annotation.ImportRuntimeHints;
 import com.app.notificationservice.push.application.policy.PushDispatchPolicy;
 import com.app.notificationservice.push.application.policy.PushRetentionPolicy;
 import com.app.notificationservice.push.application.port.PushNotificationSender;
+import com.app.notificationservice.push.domain.model.PushGroupingPolicy;
 import com.app.notificationservice.push.domain.model.RetryBackoff;
 import com.app.notificationservice.push.infrastructure.disabled.DisabledPushNotificationSender;
 import com.app.notificationservice.push.infrastructure.fcm.FirebasePushNotificationSenderFactory;
@@ -52,5 +53,11 @@ public class PushConfig {
         var retention = pushProperties.getRetention();
         return new PushRetentionPolicy(
                 retention.getPeriod(), retention.getBatchSize(), retention.getMaxBatchesPerRun());
+    }
+
+    @Bean
+    public PushGroupingPolicy pushGroupingPolicy(PushProperties pushProperties) {
+        var grouping = pushProperties.getGrouping();
+        return new PushGroupingPolicy(grouping.getQuietPeriod(), grouping.getMaxWait(), grouping.getCooldown());
     }
 }

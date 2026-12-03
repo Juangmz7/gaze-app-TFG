@@ -6,14 +6,19 @@ import java.util.Optional;
 import java.util.UUID;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Repository;
 
 import com.app.notificationservice.push.application.dto.PushDeliveryView;
+import com.app.notificationservice.push.application.dto.PushGroupStatus;
 import com.app.notificationservice.push.application.repository.PushDeliveryRepository;
 import com.app.notificationservice.push.domain.enums.PushDeliveryStatus;
 import com.app.notificationservice.push.domain.model.PushDelivery;
+import com.app.notificationservice.push.domain.model.PushSchedule;
 import com.app.notificationservice.push.infrastructure.mapper.PushDeliveryMapper;
 
+@Slf4j
 @Repository
 @RequiredArgsConstructor
 public class PushDeliveryRepositoryImpl implements PushDeliveryRepository {
@@ -24,18 +29,29 @@ public class PushDeliveryRepositoryImpl implements PushDeliveryRepository {
     private final PushDeliveryMapper pushDeliveryMapper;
 
     @Override
-    public int enqueueForActiveDevices(UUID notificationId) {
-        return pushDeliveryJpaRepository.enqueueForActiveDevices(notificationId);
+    public Optional<PushGroupStatus> findGroupStatus(UUID groupId) {
+        return pushDeliveryJpaRepository.findGroupStatus(groupId).map(pushDeliveryMapper::toStatus);
     }
 
     @Override
-    public Optional<PushDelivery> claimNextDue(Instant lockedBefore) {
-        return pushDeliveryJpaRepository.claimNextDue(lockedBefore).map(pushDeliveryMapper::toDomain);
+    public int scheduleForActiveDevices(UUID groupId, PushSchedule schedule, Instant now) {
+        var dueAt = micros(schedule.dueAt());
+        var at = micros(now);
+        var rescheduled = pushDeliveryJpaRepository.reschedulePending(groupId, dueAt, at);
+        var inserted = pushDeliveryJpaRepository.insertPendingForActiveDevices(groupId,
+                micros(schedule.firstPendingAt()), dueAt, at);
+        return rescheduled + inserted;
     }
 
     @Override
-    public Optional<PushDelivery> claimNextPending(UUID notificationId) {
-        return pushDeliveryJpaRepository.claimNextPending(notificationId).map(pushDeliveryMapper::toDomain);
+    public Optional<PushDelivery> claimNextDue(Instant now, Instant lockedBefore) {
+        return pushDeliveryJpaRepository.claimNextDue(micros(now), micros(lockedBefore))
+                .map(pushDeliveryMapper::toDomain);
+    }
+
+    @Override
+    public Optional<PushDelivery> claimNextPending(UUID groupId, Instant now) {
+        return pushDeliveryJpaRepository.claimNextPending(groupId, micros(now)).map(pushDeliveryMapper::toDomain);
     }
 
     @Override
@@ -44,14 +60,25 @@ public class PushDeliveryRepositoryImpl implements PushDeliveryRepository {
     }
 
     @Override
-    public void markSent(UUID deliveryId) {
-        pushDeliveryJpaRepository.markSent(deliveryId);
+    public void markSent(UUID deliveryId, Instant sentAt) {
+        pushDeliveryJpaRepository.markSent(deliveryId, micros(sentAt));
     }
 
+    /*
+     * The NOT EXISTS guard reads committed rows only: a PENDING sibling inserted by a transaction that commits
+     * while this update waits makes it fail on the partial unique index instead. Both mean the same: a newer
+     * PENDING delivery exists, this one is not retried.
+     */
     @Override
     public boolean markForRetry(PushDelivery delivery, Instant nextAttemptAt, String lastError) {
-        return pushDeliveryJpaRepository.releaseForRetry(delivery.id(), delivery.attempts(),
-                nextAttemptAt.truncatedTo(ChronoUnit.MICROS), truncate(lastError)) > 0;
+        try {
+            return pushDeliveryJpaRepository.releaseForRetry(delivery.id(), delivery.attempts(),
+                    micros(nextAttemptAt), truncate(lastError)) > 0;
+        } catch (DataIntegrityViolationException exception) {
+            log.debug("Push delivery {} not put back to PENDING: the device got a newer pending delivery",
+                    delivery.id());
+            return false;
+        }
     }
 
     @Override
@@ -66,12 +93,16 @@ public class PushDeliveryRepositoryImpl implements PushDeliveryRepository {
 
     @Override
     public int deleteFinishedBefore(Instant createdBefore, int limit) {
-        return pushDeliveryJpaRepository.deleteFinishedBefore(createdBefore, limit);
+        return pushDeliveryJpaRepository.deleteFinishedBefore(micros(createdBefore), limit);
     }
 
     private boolean release(PushDelivery delivery, PushDeliveryStatus status, String lastError) {
         return pushDeliveryJpaRepository.release(
                 delivery.id(), delivery.attempts(), status.name(), truncate(lastError)) > 0;
+    }
+
+    private static Instant micros(Instant instant) {
+        return instant.truncatedTo(ChronoUnit.MICROS);
     }
 
     private static String truncate(String value) {

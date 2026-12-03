@@ -1,7 +1,9 @@
 package com.app.notificationservice.push.application.usecase;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +27,7 @@ class PushDeliveryRetentionServiceTest {
 
     private static final int BATCH_SIZE = 100;
     private static final int MAX_BATCHES = 3;
+    private static final Instant NOW = Instant.parse("2026-12-03T12:00:00Z");
 
     @Mock
     private PushDeliveryRepository pushDeliveryRepository;
@@ -34,21 +37,18 @@ class PushDeliveryRetentionServiceTest {
     @BeforeEach
     void setUp() {
         service = new PushDeliveryRetentionService(pushDeliveryRepository,
-                new PushRetentionPolicy(Duration.ofDays(7), BATCH_SIZE, MAX_BATCHES));
+                new PushRetentionPolicy(Duration.ofDays(7), BATCH_SIZE, MAX_BATCHES), Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     @Test
     void shouldDeleteFinishedDeliveriesOlderThanThePeriodUntilABatchIsNotFull() {
         when(pushDeliveryRepository.deleteFinishedBefore(any(), eq(BATCH_SIZE))).thenReturn(BATCH_SIZE, 40);
-        var before = Instant.now();
 
         service.run();
 
         var createdBefore = ArgumentCaptor.forClass(Instant.class);
         verify(pushDeliveryRepository, times(2)).deleteFinishedBefore(createdBefore.capture(), eq(BATCH_SIZE));
-        assertThat(createdBefore.getValue())
-                .isAfterOrEqualTo(before.minus(Duration.ofDays(7)))
-                .isBeforeOrEqualTo(Instant.now().minus(Duration.ofDays(7)));
+        assertThat(createdBefore.getAllValues()).containsOnly(NOW.minus(Duration.ofDays(7)));
     }
 
     @Test

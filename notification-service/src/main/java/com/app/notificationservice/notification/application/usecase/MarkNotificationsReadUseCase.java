@@ -1,5 +1,6 @@
 package com.app.notificationservice.notification.application.usecase;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
@@ -14,7 +15,9 @@ import com.app.notificationservice.notification.application.repository.Notificat
 
 /**
  * Marks the caller's selected inbox items as read and returns the new unread count (the badge). An item
- * whose last activity is after {@code upTo} got activity the user has not seen, so it stays unread.
+ * whose last activity is after {@code upTo} got activity the user has not seen, so it stays unread. The
+ * read time comes from the service clock, the one the push scheduling uses: a pending push of an item read
+ * after it was scheduled is skipped.
  */
 @Slf4j
 @Service
@@ -26,10 +29,11 @@ public class MarkNotificationsReadUseCase {
 
     private final NotificationGroupRepository notificationGroupRepository;
     private final NotificationInboxRepository notificationInboxRepository;
+    private final Clock clock;
 
     @Transactional
     public long markRead(MarkNotificationsReadCommand command) {
-        var now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        var now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         var upTo = effectiveUpTo(command.upTo(), now);
 
         var marked = notificationGroupRepository.markRead(command.recipientId(), command.ids(), upTo, now);

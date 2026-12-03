@@ -9,7 +9,8 @@ import com.app.notificationservice.push.application.usecase.EnqueuePushDeliverie
 
 /**
  * Synchronous listener: it runs while {@code CreateNotificationUseCase} publishes the event, inside the
- * notification's transaction, so the deliveries commit (or roll back) with the notification.
+ * notification's transaction (which holds the lock of its inbox item), so the push of the item is scheduled,
+ * and commits or rolls back, with the activity.
  */
 @Component
 @RequiredArgsConstructor
@@ -19,6 +20,6 @@ public class PushDeliveryEnqueueListener {
 
     @EventListener
     public void onNotificationCreated(NotificationCreatedDomainEvent event) {
-        enqueuePushDeliveriesUseCase.enqueue(event.notificationId());
+        enqueuePushDeliveriesUseCase.enqueue(event.groupId());
     }
 }

@@ -1,6 +1,8 @@
 package com.app.notificationservice.notification.application.usecase;
 
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
@@ -10,7 +12,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -30,6 +31,9 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class MarkNotificationsReadUseCaseTest {
 
+    private static final Instant NOW = Instant.parse("2026-12-03T10:00:00.123456789Z");
+    private static final Instant NOW_MICROS = Instant.parse("2026-12-03T10:00:00.123456Z");
+
     private final RecipientId recipient = new RecipientId(UUID.randomUUID());
     private final NotificationIds ids = NotificationIds.parse(List.of(UUID.randomUUID().toString()));
 
@@ -38,11 +42,12 @@ class MarkNotificationsReadUseCaseTest {
     @Mock
     private NotificationInboxRepository notificationInboxRepository;
 
-    @InjectMocks
     private MarkNotificationsReadUseCase useCase;
 
     @BeforeEach
     void setUp() {
+        useCase = new MarkNotificationsReadUseCase(notificationGroupRepository, notificationInboxRepository,
+                Clock.fixed(NOW, ZoneOffset.UTC));
         when(notificationGroupRepository.markRead(eq(recipient), eq(ids), any(), any())).thenReturn(1);
         when(notificationInboxRepository.countUnread(recipient)).thenReturn(3L);
     }
@@ -59,13 +64,11 @@ class MarkNotificationsReadUseCaseTest {
 
     @Test
     void shouldMarkUpToNowWhenTheClientSentNoUpTo() {
-        var before = Instant.now().truncatedTo(ChronoUnit.MICROS);
-
         useCase.markRead(new MarkNotificationsReadCommand(recipient, ids, null));
 
         var upTo = captureUpTo();
-        assertThat(upTo.instant()).isEqualTo(upTo.readAt());
-        assertThat(upTo.readAt()).isBetween(before, Instant.now());
+        assertThat(upTo.instant()).isEqualTo(NOW_MICROS);
+        assertThat(upTo.readAt()).isEqualTo(NOW_MICROS);
     }
 
     @Test
@@ -79,10 +82,11 @@ class MarkNotificationsReadUseCaseTest {
 
     @Test
     void shouldNeverMarkUpToAMomentAfterNow() {
-        useCase.markRead(new MarkNotificationsReadCommand(recipient, ids, Instant.now().plus(1, ChronoUnit.DAYS)));
+        useCase.markRead(new MarkNotificationsReadCommand(recipient, ids, NOW.plus(1, ChronoUnit.DAYS)));
 
         var upTo = captureUpTo();
-        assertThat(upTo.instant()).isEqualTo(upTo.readAt());
+        assertThat(upTo.instant()).isEqualTo(NOW_MICROS);
+        assertThat(upTo.readAt()).isEqualTo(NOW_MICROS);
     }
 
     @Test

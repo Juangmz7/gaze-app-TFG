@@ -20,4 +20,9 @@ public enum NotificationType {
     public NotificationCategory category() {
         return category;
     }
+
+    /** Collab types are never grouped: each request keeps its own inbox item (and its own push). */
+    public boolean grouped() {
+        return category != NotificationCategory.COLLABORATIONS;
+    }
 }

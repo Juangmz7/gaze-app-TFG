@@ -1,6 +1,6 @@
 package com.app.notificationservice.push.application.usecase;
 
-import java.time.Instant;
+import java.time.Clock;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,6 +25,7 @@ public class PushDeliveryRetentionService {
 
     private final PushDeliveryRepository pushDeliveryRepository;
     private final PushRetentionPolicy pushRetentionPolicy;
+    private final Clock clock;
 
     @Scheduled(cron = "${notifications.push.retention.cron:0 30 3 * * *}")
     @SchedulerLock(
@@ -32,7 +33,7 @@ public class PushDeliveryRetentionService {
             lockAtMostFor = "${notifications.push.retention.lock-at-most-for:PT55M}",
             lockAtLeastFor = "${notifications.push.retention.lock-at-least-for:PT5M}")
     public void run() {
-        var createdBefore = Instant.now().minus(pushRetentionPolicy.period());
+        var createdBefore = clock.instant().minus(pushRetentionPolicy.period());
 
         var batchSize = pushRetentionPolicy.batchSize();
 

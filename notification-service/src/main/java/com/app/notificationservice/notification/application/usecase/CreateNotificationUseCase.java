@@ -56,7 +56,8 @@ public class CreateNotificationUseCase {
 
         var groupId = aggregateIntoGroup(notification);
 
-        applicationEventPublisher.publishEvent(new NotificationCreatedDomainEvent(notification.id().value()));
+        applicationEventPublisher.publishEvent(
+                new NotificationCreatedDomainEvent(notification.id().value(), groupId.value()));
         log.info("Created {} notification {} in group {} for recipient {} from actor {}, event: {}, "
                         + "correlationId: {}",
                 command.type(), notification.id().value(), groupId.value(), command.recipientId(),

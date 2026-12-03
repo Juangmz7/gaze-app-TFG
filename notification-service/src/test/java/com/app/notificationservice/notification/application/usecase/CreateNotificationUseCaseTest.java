@@ -83,7 +83,7 @@ class CreateNotificationUseCaseTest {
         assertThat(inserted.getValue().target()).isEqualTo(NotificationTarget.post(POST_ID));
         assertThat(inserted.getValue().createdAt()).isEqualTo(OCCURRED_AT);
         verify(applicationEventPublisher).publishEvent(
-                new NotificationCreatedDomainEvent(inserted.getValue().id().value()));
+                new NotificationCreatedDomainEvent(inserted.getValue().id().value(), GROUP_ID.value()));
     }
 
     @Test
