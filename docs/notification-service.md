@@ -3,11 +3,11 @@
 ## Overview
 In-app notification inbox and push delivery of the platform (Java 25, Spring Boot 4, GraalVM native image). It consumes the domain events of `social-service` (`x.user.events`) and `post-command-service` (`x.post.events`), keeps its own read models of users and content in PostgreSQL, creates notifications (follows, likes, comments, replies, shares, collab requests) and delivers each one as a push notification to the recipient's registered devices through a provider-agnostic port, implemented with **Firebase Cloud Messaging** (Firebase Admin SDK) for Android and iOS. It uses the same **Domain-Driven Design** / **Hexagonal Architecture** (Domain, Application, Infrastructure layers) as `post-command-service`.
 
-Current state (task 71): the inbox is filled from domain events and aggregated into inbox items (see "Inbox items (grouping)"); devices register their FCM registration tokens (`PUT`/`DELETE /api/notifications/devices`) and every new notification is queued as one push delivery per active device and sent through Firebase Cloud Messaging when `notifications.push.enabled=true` (the dev cluster). With `false` (the default, and `infra/local`) nothing leaves the service and deliveries are closed as `SKIPPED`. Listing the inbox and marking items as read come later.
+Current state (task 72): the inbox is filled from domain events and aggregated into inbox items (see "Inbox items (grouping)") and the app reads it page by page (`GET /api/notifications`, one item, unread count: see "Inbox endpoints"); devices register their FCM registration tokens (`PUT`/`DELETE /api/notifications/devices`) and every new notification is queued as one push delivery per active device and sent through Firebase Cloud Messaging when `notifications.push.enabled=true` (the dev cluster). With `false` (the default, and `infra/local`) nothing leaves the service and deliveries are closed as `SKIPPED`. Marking items as read comes later (task 73).
 
 ## Domains
-- **Shared** (present): transactional outbox (`OutboxRelay`, `ImmediateOutboxSender`, `OutboxDestinationResolver`, `EventPublisher`), processed events (`ProcessedEventsRepository.insertIfAbsent`), RabbitMQ configuration (listener retry/DLQ policy, publisher confirms and returns, `__TypeId__` mapping), OAuth2 resource server security and the shared `ApiErrorResponse`, ShedLock, OpenTelemetry and the native-image runtime hints.
-- **Notification** (present): the `Notification` aggregate (one factory per type, its `GroupKey`), the inbox items (`notification_groups`), `CreateNotificationUseCase` / `RemoveNotificationsUseCase`, one use case per source event that resolves the recipient, and the three RabbitMQ listeners.
+- **Shared** (present): transactional outbox (`OutboxRelay`, `ImmediateOutboxSender`, `OutboxDestinationResolver`, `EventPublisher`), processed events (`ProcessedEventsRepository.insertIfAbsent`), RabbitMQ configuration (listener retry/DLQ policy, publisher confirms and returns, `__TypeId__` mapping), OAuth2 resource server security and the shared `ApiErrorResponse`, ShedLock, OpenTelemetry and the native-image runtime hints; keyset pagination (`PageLimit`, `KeysetPosition`, `KeysetPage`, `KeysetCursorCodec`) and the media read-SAS signer (`MediaReadUrlSigner`, Azure adapter in `shared/infrastructure/azure`) since task 72.
+- **Notification** (present): the `Notification` aggregate (one factory per type, its `GroupKey`), the inbox items (`notification_groups`), `CreateNotificationUseCase` / `RemoveNotificationsUseCase`, one use case per source event that resolves the recipient, the three RabbitMQ listeners, and the inbox read side (`NotificationController`, `ListNotificationsUseCase`, `GetNotificationUseCase`, `CountUnreadNotificationsUseCase`).
 - **User** (present): read model of users (username, bare picture URL, account status) and blocks.
 - **Content** (present): read model of posts (owner, caption, cover thumbnail), comments (post, author, replied comment, 100-character preview) and collabs (owner, title, status).
 - **Device** (present): push tokens of each user (`user_devices`), register / unregister endpoints, deactivation of tokens the provider rejects.
@@ -30,7 +30,7 @@ No notification is created for the actor themselves, across a block (either dire
 Undoing an action deletes its notification, read or not: unlike, comment unlike, share deleted, unfollow; a join request that is cancelled, accepted or declined removes the owner's `COLLAB_REQUEST`. Deleted content removes its notifications (`rk.post.deleted`, `rk.post.comment.deleted` plus the reply notifications of its replies, `rk.post.collab.deleted`), `rk.user.deleted` removes every notification the user received or caused, and `rk.user.block.created` removes the notifications between both users.
 
 ## Device endpoints
-Authenticated with the Keycloak JWT; the user is always the token's subject. Any other `/api/notifications` path still answers 404 (401 without a token).
+Authenticated with the Keycloak JWT; the user is always the token's subject. 401 without a token on every `/api/notifications` path.
 
 | Method and path | Body | Answer |
 |---|---|---|
@@ -122,6 +122,57 @@ Rules:
 
 The individual notifications stay stored: they decide undo and deduplication, and every item is recomputed from them in the same transaction (never a counter incremented by one), so redelivered, undone or concurrent events cannot make an item drift.
 
+## Inbox endpoints
+Authenticated with the Keycloak JWT (`401 INVALID_JWT` without one); the inbox is always the token subject's, never a request value. The routes are served through the gateway at `/api/notifications`. Requests are in `client-queries-templates/notification-service/inbox`.
+
+| Method and path | Answer |
+|---|---|
+| `GET /api/notifications?filter=&cursor=&limit=` | `200 { items: Item[], nextCursor: string \| null, unreadCount: number }`: one page of inbox items, **newest activity first**, read and unread together (each with its `read` flag). |
+| `GET /api/notifications/{id}` | `200 Item`: the same shape for one item of the caller, to upsert it when a push arrives while the app is open (`data.notificationId` of a push is a single notification, not the item: refresh the list or the item you already hold). |
+| `GET /api/notifications/unread-count` | `200 { unreadCount: number }`: unread items of every category, for the tab badge (the same count as the list's `unreadCount` and the push badge). |
+
+Parameters of the list (all optional, sent as text):
+- `filter`: `all` (default) \| `likes` \| `comments` \| `collaborations`, lowercase as the app's `NotificationFilter`. `likes` lists `POST_LIKE` and `COMMENT_LIKE`, `comments` lists `POST_COMMENT` and `COMMENT_REPLY`, `collaborations` lists the three `COLLAB_*` types; `FOLLOW` and `POST_SHARE` (category `other`) only appear with `all`. Anything else: `400 invalid_filter`.
+- `limit`: a whole number from 1 to 50, default 20, else `400 invalid_limit`.
+- `cursor`: the `nextCursor` of the previous page, sent back unchanged (opaque; it encodes the last item's activity time and id). A cursor of another filter is accepted but means nothing to it: restart from the first page when the filter changes. Malformed: `400 invalid_cursor`. `nextCursor` is `null` on the last page.
+
+Item:
+
+| Field | Meaning |
+|---|---|
+| `id` | the inbox item (group) id: the id the app keeps, deduplicates by and will mark as read (task 73) |
+| `type` | `FOLLOW`, `POST_LIKE`, `POST_COMMENT`, `COMMENT_REPLY`, `COMMENT_LIKE`, `POST_SHARE`, `COLLAB_REQUEST`, `COLLAB_REQUEST_ACCEPTED`, `COLLAB_REQUEST_DECLINED` |
+| `category` | `likes`, `comments`, `collaborations` or `other`: the filter that lists the item |
+| `createdAt` | ISO-8601 time of the item's **last activity** (what "time ago" shows; the list order) |
+| `read`, `readAt` | read flag and when it was read (`null` while unread); a new activity makes the item unread again |
+| `actor` | `{ userId, username, pictureUrl }`, the latest actor; `username` and `pictureUrl` are `null` when the user is unknown to the service or deleted (show the fallback avatar / "Someone") |
+| `actorCount` | distinct people behind the item ("alice and `actorCount - 1` others") |
+| `post` | `{ postId, caption, coverThumbnailUrl }` for `POST_LIKE`, `POST_COMMENT`, `COMMENT_REPLY`, `COMMENT_LIKE`, `POST_SHARE`, else `null`; `caption` and `coverThumbnailUrl` may be `null` |
+| `commentId`, `preview` | for `POST_COMMENT` / `COMMENT_REPLY` the latest comment or reply (deep link and flash target), for `COMMENT_LIKE` the liked comment; else `null`. `preview` = the first 100 characters, may be `null` |
+| `collabId`, `collabTitle` | for the `COLLAB_*` types, else `null`; `collabTitle` may be `null` |
+
+Every field is always present (`null` when it does not apply). `pictureUrl` and `coverThumbnailUrl` are read-signed URLs of the private media container (see "Media URLs"); keep them only as long as their SAS is valid, the next fetch returns fresh ones.
+
+Paging contract: an item **moves to the top** when it gets new activity, also while the user is paging. The cursor marks a position in the list, so a moved item is not repeated on the next pages; it shows up again on refresh (first page) or through `GET /api/notifications/{id}`. Deduplicate by `id` when merging pages. Content that was undone or deleted (unlike, deleted post or comment, block, deleted user) is never listed: its item is recomputed or removed with it.
+
+Errors use the shared body (`errorCode`): `400 invalid_filter` / `invalid_limit` / `invalid_cursor`; `404 notification_not_found` for an unknown id **and for another user's item** (never 403); `400 VALIDATION_ERROR` for a malformed id; `401 INVALID_JWT`.
+
+**Switching the mobile mocks** (`src/api/mocks/types.ts`): the shapes follow the mock types, so the switch is a mapping of types.
+
+| Mock (`MockNotification`) | Real item |
+|---|---|
+| `type: 'like'` / `'comment'` / `'comment_like'` / `'follow'` / `'collab_request'` | `POST_LIKE` / `POST_COMMENT` / `COMMENT_LIKE` / `FOLLOW` / `COLLAB_REQUEST` (uppercase) |
+| - | new types: `COMMENT_REPLY` (a reply to your comment: render like a comment, "replied to your comment"), `POST_SHARE` (a repost of your post: post item, no comment), `COLLAB_REQUEST_ACCEPTED` / `COLLAB_REQUEST_DECLINED` (the answer to your request: collab item, no Accept / Decline) |
+| `collab_request.requester` | `actor` (same `UserSummary` shape, every type uses `actor`) |
+| - | `actorCount`, `category`, `readAt` (new) |
+| `UserSummary.username: string`, `preview: string` | may be `null` (unknown or deleted actor, missing preview) |
+| fields present per union member | every field present on every item, `null` when not applicable |
+| `createdAt` | the item's last activity (an item aggregates several notifications, see "Inbox items") |
+| `listNotifications({ filter, cursor })` | the same, plus optional `limit` (1..50, default 20); `unreadCount` counts every category whatever the filter |
+
+## Media URLs (read SAS)
+Actor pictures and post covers are stored bare in the read models (`users.picture_url`, `posts.cover_thumbnail_url`), as social-service and post-command-service publish them, and are **read-signed on the way out** by `NotificationResponseMapper`, never stored, cached or logged signed. The signer is a copy of social-service's (`shared/infrastructure/azure`, Azure SDK `azure-storage-blob` / `azure-identity`, the same versions): `sp=r`, `sr=b`, HTTPS only unless the account is plain-HTTP Azurite, only URLs of the configured account and container (other URLs, and `null`, unchanged); fixed windows of `azure.storage.read-sas-window` (24 h) counted from the epoch, `st` = window start - 5 min, `se` = window start + 2 windows, so a URL is byte-identical for a whole window and the app's image cache keeps working. Signing is a local HMAC: Azurite signs with its well-known account key; in the cloud one user delegation key per window is fetched through Workload Identity (`DefaultAzureCredential`), the previous one is kept as a fallback and a failed fetch is retried at most every 30 s. The Azure SDK types stay in `shared/infrastructure/azure` (`AzureStorageIsolationTest`); the rest of the service uses the `MediaReadUrlSigner` port.
+
 ## Key Design Choices
 1. **Copy of post-command-service's mechanisms**: the shared kernel is the same code, renamed to `com.app.notificationservice`, so both services behave the same (outbox, idempotency, retries, security, observability).
 2. **Event-Driven**: every published event goes through the outbox (`x.notification.events`); every consumed event is deduplicated by its message id in `processed_events`.
@@ -159,6 +210,10 @@ The individual notifications stay stored: they decide undo and deduplication, an
 | `notifications.push.dispatcher.lock-timeout` | `PT60S` | Lease of a claimed delivery; an expired `PROCESSING` row is reclaimed. |
 | `notifications.push.dispatcher.initial-backoff` / `max-backoff` | `PT30S` / `PT30M` | Exponential back-off between attempts. |
 | `notifications.push.retention.cron` / `period` | `0 30 3 * * *` / `P7D` | Deletion of finished deliveries (ShedLock `pushDeliveryRetentionJob`, `lock-at-most-for` `PT55M`, `lock-at-least-for` `PT5M`, `batch-size` `1000`, `max-batches-per-run` `50`). |
+| `azure.storage.account-url` (`AZURE_STORAGE_ACCOUNT_URL`) | dev: `http://127.0.0.1:10000/devstoreaccount1` (Azurite); prod: required | Blob endpoint of the media account (the one of post-command-service). Only URLs of this account and container are signed. |
+| `azure.storage.container` (`AZURE_STORAGE_CONTAINER`) | dev: `post-media-dev`; prod: required | Media container. |
+| `azure.storage.read-sas-window` (`MEDIA_READ_SAS_WINDOW`) | `PT24H` | Signing window, 1 min to 72 h; a SAS lasts two windows. |
+| `azure.storage.use-account-key` / `account-key` (`AZURE_STORAGE_ACCOUNT_KEY`) | dev: `true` / Azurite's well-known key; prod: `false` | Account-key signing, only accepted with an `http` (Azurite) account URL. Prod signs with a user delegation key (Workload Identity). |
 | `rabbitmq.exchange.user.events` / `post.events` / `notification.events` | `x.user.events` / `x.post.events` / `x.notification.events` | Exchanges declared (each with its `.dlx`). |
 | `rabbitmq.queue.user.fast` / `user.slow` / `post` | `q.notification-service.user.fast` / `.user.slow` / `.post` | Consumed queues (see "Consumed events"). |
 | `rabbitmq.rk.user.*` / `rabbitmq.rk.post.*` | the producers' routing keys | Bindings of the consumed queues. |
@@ -173,3 +228,5 @@ The individual notifications stay stored: they decide undo and deduplication, an
 - Docker: `Dockerfile` (GraalVM native image, multi-stage, non-root, `/app/notification-service`).
 - CI: `.github/workflows/notification-service-ci.yml` (tests on every push and PR, native build on PRs, push of `docker.io/juangmz7/notification-service` on `main`).
 - Kubernetes: `infra/k8s/services/notification-service/values{,-dev,-prod}.yaml`, routed at `/api/notifications`. The Secret `notification-service-fcm` (key `service-account.json`) is mounted read-only through the chart's `secretVolumes`; push is enabled in dev (`NOTIFICATIONS_PUSH_ENABLED`, `FCM_PROJECT_ID`, HTTPS egress to Google APIs) and stays off in prod until its Firebase project exists.
+- Media read SAS: `MEDIA_READ_SAS_WINDOW` in `values.yaml`; dev points `AZURE_STORAGE_ACCOUNT_URL` / `AZURE_STORAGE_CONTAINER` at the compose Azurite (`post-media-dev`, signed locally with the well-known key, no egress needed); prod uses `post-media` on the real account with AKS Workload Identity (`serviceAccount` annotation `azure.workload.identity/client-id`, pod label `azure.workload.identity/use`, HTTPS egress to Blob Storage and Entra ID). The identity needs Storage Blob Delegator on the account and Storage Blob Data Reader on the container. `infra/local/app/compose.yaml` sets the Azurite account and container like social-service.
+- Native image: the `native-maven-plugin` excludes azure-core's `native-image.properties` (it would initialize Logback / SLF4J at build time) and adds `-H:+AddAllCharsets`, exactly as post-command-service.
