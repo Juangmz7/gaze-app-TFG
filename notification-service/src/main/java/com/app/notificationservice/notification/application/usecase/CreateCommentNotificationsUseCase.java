@@ -84,7 +84,9 @@ public class CreateCommentNotificationsUseCase {
                 type,
                 recipientId,
                 command.authorId(),
-                NotificationTarget.comment(command.postId(), command.commentId())
+                type == NotificationType.COMMENT_REPLY
+                        ? NotificationTarget.reply(command.postId(), command.commentId(), command.replyTo())
+                        : NotificationTarget.comment(command.postId(), command.commentId())
         );
     }
 
