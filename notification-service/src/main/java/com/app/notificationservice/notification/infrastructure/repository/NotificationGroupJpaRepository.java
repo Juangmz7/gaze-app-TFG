@@ -197,6 +197,35 @@ public interface NotificationGroupJpaRepository extends JpaRepository<Notificati
             """, nativeQuery = true)
     int deleteEmpty(@Param("groupIds") UUID[] groupIds);
 
+    /**
+     * Marks read the caller's unread items among the ids that had no activity after upTo; ids of other users
+     * and unknown ids match nothing. The subquery locks the rows in id order, like {@link #lockAll}, so it
+     * cannot deadlock with a removal locking the same groups; a row a concurrent new activity changed is
+     * re-checked against the conditions once its lock is released (it then stays unread), so the outer
+     * WHERE repeats them for the row version it updates.
+     */
+    @Modifying
+    @Transactional(propagation = Propagation.MANDATORY)
+    @Query(value = """
+            UPDATE notification_groups grp
+               SET read_at = :readAt
+             WHERE grp.id IN (SELECT candidate.id
+                                FROM notification_groups candidate
+                               WHERE candidate.recipient_id = :recipientId
+                                 AND candidate.id = ANY(CAST(:groupIds AS UUID[]))
+                                 AND candidate.read_at IS NULL
+                                 AND candidate.last_activity_at <= :upTo
+                               ORDER BY candidate.id
+                                 FOR UPDATE)
+               AND grp.recipient_id = :recipientId
+               AND grp.read_at IS NULL
+               AND grp.last_activity_at <= :upTo
+            """, nativeQuery = true)
+    int markRead(@Param("recipientId") UUID recipientId,
+                 @Param("groupIds") UUID[] groupIds,
+                 @Param("upTo") Instant upTo,
+                 @Param("readAt") Instant readAt);
+
     interface NotificationInboxItemProjection {
         UUID getId();
 

@@ -23,6 +23,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import com.app.notificationservice.device.domain.exception.InvalidDeviceTokenException;
 import com.app.notificationservice.notification.domain.exception.InvalidNotificationFilterException;
+import com.app.notificationservice.notification.domain.exception.InvalidNotificationIdsException;
 import com.app.notificationservice.notification.domain.exception.NotificationNotFoundException;
 import com.app.notificationservice.shared.domain.exception.DomainException;
 import com.app.notificationservice.shared.domain.exception.InvalidCursorException;
@@ -120,6 +121,15 @@ public class ApiExceptionHandler {
             HttpServletRequest request) {
 
         return buildErrorResponse(HttpStatus.BAD_REQUEST, ApiErrorCode.INVALID_FILTER, exception.getMessage(), request);
+    }
+
+    @ExceptionHandler(InvalidNotificationIdsException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvalidNotificationIdsException(
+            InvalidNotificationIdsException exception,
+            HttpServletRequest request) {
+
+        return buildErrorResponse(
+                HttpStatus.BAD_REQUEST, ApiErrorCode.INVALID_NOTIFICATION_IDS, exception.getMessage(), request);
     }
 
     /*

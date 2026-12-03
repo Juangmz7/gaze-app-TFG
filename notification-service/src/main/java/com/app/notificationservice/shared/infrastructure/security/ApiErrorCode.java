@@ -20,5 +20,7 @@ public enum ApiErrorCode {
     @JsonProperty("invalid_filter")
     INVALID_FILTER,
     @JsonProperty("notification_not_found")
-    NOTIFICATION_NOT_FOUND
+    NOTIFICATION_NOT_FOUND,
+    @JsonProperty("invalid_notification_ids")
+    INVALID_NOTIFICATION_IDS
 }
