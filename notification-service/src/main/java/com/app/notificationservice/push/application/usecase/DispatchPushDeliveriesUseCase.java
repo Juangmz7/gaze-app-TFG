@@ -1,6 +1,8 @@
 package com.app.notificationservice.push.application.usecase;
 
+import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.StringJoiner;
 import java.util.UUID;
@@ -22,8 +24,9 @@ import com.app.notificationservice.push.domain.model.PushDelivery;
 
 /**
  * Sends claimed deliveries like the outbox relay publishes rows: claim (own short transaction), re-check
- * and render (one short read), call the provider port with no transaction open, record the outcome (own
- * short transaction, guarded by the claim's attempts). Deliberately not {@code @Transactional}.
+ * and render the inbox item as it is now (one short read), call the provider port with no transaction
+ * open, record the outcome (own short transaction, guarded by the claim's attempts). Deliberately not
+ * {@code @Transactional}. Every instant comes from the injected clock.
  */
 @Slf4j
 @Service
@@ -37,12 +40,16 @@ public class DispatchPushDeliveriesUseCase {
     private final PushNotificationSender pushNotificationSender;
     private final NotificationMessageRenderer notificationMessageRenderer;
     private final PushDispatchPolicy pushDispatchPolicy;
+    private final Clock clock;
 
-    /** Low-latency path: the deliveries of one notification right after its transaction committed. */
-    public int dispatchNotification(UUID notificationId) {
+    /**
+     * Low-latency path: the due deliveries of one inbox item right after an activity committed (the leading
+     * edge; a coalesced delivery is not due yet and is left to the scheduled path).
+     */
+    public int dispatchGroup(UUID groupId) {
         var dispatched = 0;
         for (int i = 0; i < pushDispatchPolicy.batchSize(); i++) {
-            var claimed = pushDeliveryRepository.claimNextPending(notificationId);
+            var claimed = pushDeliveryRepository.claimNextPending(groupId, now());
             if (claimed.isEmpty()) {
                 break;
             }
@@ -52,12 +59,13 @@ public class DispatchPushDeliveriesUseCase {
         return dispatched;
     }
 
-    /** Recovery path: due deliveries and expired leases, whatever their notification. */
+    /** Scheduled path: due (coalesced) deliveries, retries and expired leases, whatever their item. */
     public int dispatchDue() {
-        var lockedBefore = Instant.now().minus(pushDispatchPolicy.lockTimeout());
+        var now = now();
+        var lockedBefore = now.minus(pushDispatchPolicy.lockTimeout());
         var dispatched = 0;
         for (int i = 0; i < pushDispatchPolicy.batchSize(); i++) {
-            var claimed = pushDeliveryRepository.claimNextDue(lockedBefore);
+            var claimed = pushDeliveryRepository.claimNextDue(now, lockedBefore);
             if (claimed.isEmpty()) {
                 break;
             }
@@ -83,13 +91,19 @@ public class DispatchPushDeliveriesUseCase {
         record(delivery, result);
     }
 
-    /** The notification may have been deleted (undo, block) and the device unregistered or moved since enqueueing. */
+    /**
+     * Since it was scheduled, every activity of the item may have been removed (undo, block, deleted content),
+     * the user may have opened it in the app, and the device may have been unregistered or moved.
+     */
     private static Optional<String> skipReason(Optional<PushDeliveryView> view) {
         if (view.isEmpty()) {
             return Optional.of("delivery no longer exists");
         }
-        if (!view.get().notificationExists()) {
-            return Optional.of("notification deleted");
+        if (!view.get().groupExists()) {
+            return Optional.of("inbox item deleted");
+        }
+        if (view.get().readSinceFirstPending()) {
+            return Optional.of("inbox item read in the app");
         }
         if (!view.get().deviceExists()) {
             return Optional.of("device unregistered");
@@ -122,8 +136,8 @@ public class DispatchPushDeliveriesUseCase {
             var result = pushNotificationSender.send(message);
             return result != null ? result : PushSendResult.retryableFailure("sender returned no result");
         } catch (RuntimeException exception) {
-            log.warn("Push sender failed for delivery {} of notification {}: {}",
-                    delivery.id(), delivery.notificationId(), exceptionTypes(exception));
+            log.warn("Push sender failed for delivery {} of inbox item {}: {}",
+                    delivery.id(), delivery.groupId(), exceptionTypes(exception));
             return PushSendResult.retryableFailure(String.format("sender threw %s",
                     exception.getClass().getSimpleName()));
         }
@@ -153,44 +167,67 @@ public class DispatchPushDeliveriesUseCase {
     }
 
     private void markSent(PushDelivery delivery) {
-        pushDeliveryRepository.markSent(delivery.id());
-        log.info("Sent push delivery {} of notification {} to device {} (attempt {})",
-                delivery.id(), delivery.notificationId(), delivery.deviceId(), delivery.attempts());
+        pushDeliveryRepository.markSent(delivery.id(), now());
+        log.info("Sent push delivery {} of inbox item {} to device {} (attempt {})",
+                delivery.id(), delivery.groupId(), delivery.deviceId(), delivery.attempts());
     }
 
     private void retryOrFail(PushDelivery delivery, String reason) {
         var maxAttempts = pushDispatchPolicy.maxAttempts();
         if (delivery.attempts() >= maxAttempts) {
-            log.error("Push delivery {} of notification {} moved to FAILED after {} attempts: {}",
-                    delivery.id(), delivery.notificationId(), delivery.attempts(), reason);
+            log.error("Push delivery {} of inbox item {} moved to FAILED after {} attempts: {}",
+                    delivery.id(), delivery.groupId(), delivery.attempts(), reason);
             warnIfNotReleased(delivery, pushDeliveryRepository.markFailed(delivery, reason));
             return;
         }
 
-        var nextAttemptAt = Instant.now().plus(pushDispatchPolicy.backoff().delayAfter(delivery.attempts()));
-        log.warn("Push delivery {} of notification {} failed (attempt {}/{}), retrying at {}: {}",
-                delivery.id(), delivery.notificationId(), delivery.attempts(), maxAttempts, nextAttemptAt, reason);
-        warnIfNotReleased(delivery, pushDeliveryRepository.markForRetry(delivery, nextAttemptAt, reason));
+        var nextAttemptAt = now().plus(pushDispatchPolicy.backoff().delayAfter(delivery.attempts()));
+        if (pushDeliveryRepository.markForRetry(delivery, nextAttemptAt, reason)) {
+            log.warn("Push delivery {} of inbox item {} failed (attempt {}/{}), retrying at {}: {}",
+                    delivery.id(), delivery.groupId(), delivery.attempts(), maxAttempts, nextAttemptAt, reason);
+            return;
+        }
+        supersede(delivery, reason);
+    }
+
+    /**
+     * Not put back to PENDING: either the claim expired, or new activity already gave the device a newer
+     * PENDING delivery of the item, which will send it rendered as it is then.
+     */
+    private void supersede(PushDelivery delivery, String reason) {
+        var superseded = pushDeliveryRepository.markSkipped(delivery,
+                String.format("superseded by a newer pending delivery after a retryable failure: %s", reason));
+        if (superseded) {
+            log.info("Push delivery {} of inbox item {} failed (attempt {}) and is not retried: a newer pending "
+                    + "delivery to device {} will send the item: {}",
+                    delivery.id(), delivery.groupId(), delivery.attempts(), delivery.deviceId(), reason);
+            return;
+        }
+        warnIfNotReleased(delivery, false);
     }
 
     private void failAndDeactivateDevice(PushDelivery delivery, String reason) {
         warnIfNotReleased(delivery, pushDeliveryRepository.markFailed(delivery, reason));
         var deactivated = userDeviceRepository.deactivate(delivery.deviceId());
-        log.warn("Push delivery {} of notification {} FAILED, the provider rejected the token of device {} "
+        log.warn("Push delivery {} of inbox item {} FAILED, the provider rejected the token of device {} "
                         + "(deactivated: {}): {}",
-                delivery.id(), delivery.notificationId(), delivery.deviceId(), deactivated, reason);
+                delivery.id(), delivery.groupId(), delivery.deviceId(), deactivated, reason);
     }
 
     private void fail(PushDelivery delivery, String reason) {
-        log.error("Push delivery {} of notification {} moved to FAILED, permanent provider failure: {}",
-                delivery.id(), delivery.notificationId(), reason);
+        log.error("Push delivery {} of inbox item {} moved to FAILED, permanent provider failure: {}",
+                delivery.id(), delivery.groupId(), reason);
         warnIfNotReleased(delivery, pushDeliveryRepository.markFailed(delivery, reason));
     }
 
     private void skip(PushDelivery delivery, String reason) {
-        log.info("Skipped push delivery {} of notification {} to device {}: {}",
-                delivery.id(), delivery.notificationId(), delivery.deviceId(), reason);
+        log.info("Skipped push delivery {} of inbox item {} to device {}: {}",
+                delivery.id(), delivery.groupId(), delivery.deviceId(), reason);
         warnIfNotReleased(delivery, pushDeliveryRepository.markSkipped(delivery, reason));
+    }
+
+    private Instant now() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
 
     private static void warnIfNotReleased(PushDelivery delivery, boolean released) {

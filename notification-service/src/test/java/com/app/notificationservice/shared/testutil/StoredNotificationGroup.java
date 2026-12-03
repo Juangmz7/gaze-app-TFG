@@ -21,7 +21,8 @@ public record StoredNotificationGroup(
         int actorCount,
         Instant lastActivityAt,
         Instant readAt,
-        Instant createdAt
+        Instant createdAt,
+        Instant lastPushedAt
 ) {
 
     public boolean unread() {

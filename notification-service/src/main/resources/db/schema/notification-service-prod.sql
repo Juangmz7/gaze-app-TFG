@@ -107,7 +107,9 @@ CREATE INDEX IF NOT EXISTS idx_notifications_actor_id
 -- in the same transaction: the latest one (created_at, id) gives latest_* and the
 -- targets (comment_id = latest comment), actor_count = distinct actors still
 -- present, last_activity_at = newest created_at. read_at NULL = unread; a new
--- activity reopens the item, an undo keeps its read state.
+-- activity reopens the item, an undo keeps its read state. last_pushed_at = when
+-- a push of the item was last accepted by the provider (push cooldown); its
+-- column is added in part 2 (Task 74) on databases that predate it.
 CREATE TABLE IF NOT EXISTS notification_groups (
     id UUID NOT NULL,
     recipient_id UUID NOT NULL,
@@ -123,6 +125,7 @@ CREATE TABLE IF NOT EXISTS notification_groups (
     last_activity_at TIMESTAMP WITH TIME ZONE NOT NULL,
     read_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    last_pushed_at TIMESTAMP WITH TIME ZONE,
     CONSTRAINT pk_notification_groups PRIMARY KEY (id),
     CONSTRAINT uk_notification_groups_recipient_type_group_key UNIQUE (recipient_id, type, group_key)
 );
@@ -163,24 +166,30 @@ CREATE INDEX IF NOT EXISTS idx_user_devices_user_id
     ON user_devices (user_id);
 
 -- --- Push deliveries ---
--- One row per (notification, device), written in the notification's transaction
--- and claimed like outbox_event: PENDING -> PROCESSING -> SENT, back to PENDING
--- with a later next_attempt_at (retryable failure), FAILED or SKIPPED.
--- No foreign keys: the notification (undo, block) or the device may be deleted
--- first; the dispatcher then closes the delivery as SKIPPED.
+-- One row per push of an inbox item (notification_groups) to a device, written
+-- in the transaction that adds the activity and claimed like outbox_event:
+-- PENDING -> PROCESSING -> SENT, back to PENDING with a later next_attempt_at
+-- (retryable failure), FAILED or SKIPPED. A burst coalesces into the single
+-- PENDING row of each (group, device) (uk_push_deliveries_group_device_pending):
+-- first_pending_at = when that pending burst started (the max-wait cap counts
+-- from it), next_attempt_at = when it is due; an earlier row of the same pair may
+-- still be PROCESSING or finished. Its indexes on group_id are created in part 2
+-- (Task 74), after the column exists on older databases.
+-- No foreign keys: the group (every activity undone) or the device may be
+-- deleted first; the dispatcher then closes the delivery as SKIPPED.
 CREATE TABLE IF NOT EXISTS push_deliveries (
     id UUID NOT NULL,
-    notification_id UUID NOT NULL,
+    group_id UUID NOT NULL,
     device_id UUID NOT NULL,
     status VARCHAR(16) NOT NULL,
     attempts INTEGER NOT NULL,
     last_error TEXT,
     locked_at TIMESTAMP WITH TIME ZONE,
     next_attempt_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    first_pending_at TIMESTAMP WITH TIME ZONE NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL,
     sent_at TIMESTAMP WITH TIME ZONE,
-    CONSTRAINT pk_push_deliveries PRIMARY KEY (id),
-    CONSTRAINT uk_push_deliveries_notification_device UNIQUE (notification_id, device_id)
+    CONSTRAINT pk_push_deliveries PRIMARY KEY (id)
 );
 
 -- The dispatchers only ever scan unfinished rows, by due time
@@ -383,3 +392,108 @@ DROP INDEX IF EXISTS idx_notifications_recipient_unread;
 
 ALTER TABLE notifications
     DROP COLUMN IF EXISTS read_at;
+
+-- --- Task 74: grouped and debounced push ---
+-- push_deliveries refers to the inbox item (group_id) instead of the
+-- notification, with first_pending_at, and one PENDING row per (group, device);
+-- notification_groups gets last_pushed_at. Rows of the task 69 shape
+-- (notification_id) are migrated while that column exists:
+--   1. last_pushed_at of each group = its newest SENT delivery (keeps the
+--      cooldown across the deploy);
+--   2. finished rows (SENT, FAILED, SKIPPED) are deleted: only the retention job
+--      reads them, and they cannot all be mapped (their notification may be gone);
+--   3. unfinished rows get the group of their notification and
+--      first_pending_at = created_at; rows whose notification is gone are
+--      deleted (the dispatcher would skip them);
+--   4. several PENDING rows of the same group and device (one per notification
+--      before) are coalesced into the one due first, which keeps the earliest
+--      first_pending_at;
+--   5. the old unique constraint and notification_id are dropped.
+-- Re-running it is a no-op: the block returns when notification_id is gone.
+ALTER TABLE notification_groups
+    ADD COLUMN IF NOT EXISTS last_pushed_at TIMESTAMP WITH TIME ZONE;
+
+ALTER TABLE push_deliveries
+    ADD COLUMN IF NOT EXISTS group_id UUID;
+
+ALTER TABLE push_deliveries
+    ADD COLUMN IF NOT EXISTS first_pending_at TIMESTAMP WITH TIME ZONE;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = 'push_deliveries'
+                      AND column_name = 'notification_id') THEN
+        RETURN;
+    END IF;
+
+    UPDATE notification_groups grp
+       SET last_pushed_at = sent.last_sent_at
+      FROM (SELECT notification.group_id, MAX(delivery.sent_at) AS last_sent_at
+              FROM push_deliveries delivery
+              JOIN notifications notification ON notification.id = delivery.notification_id
+             WHERE delivery.status = 'SENT'
+               AND delivery.sent_at IS NOT NULL
+               AND notification.group_id IS NOT NULL
+             GROUP BY notification.group_id) sent
+     WHERE grp.id = sent.group_id
+       AND (grp.last_pushed_at IS NULL OR grp.last_pushed_at < sent.last_sent_at);
+
+    DELETE FROM push_deliveries
+     WHERE status IN ('SENT', 'FAILED', 'SKIPPED');
+
+    UPDATE push_deliveries delivery
+       SET group_id = notification.group_id,
+           first_pending_at = COALESCE(delivery.first_pending_at, delivery.created_at)
+      FROM notifications notification
+     WHERE notification.id = delivery.notification_id
+       AND delivery.group_id IS NULL;
+
+    DELETE FROM push_deliveries
+     WHERE group_id IS NULL;
+
+    WITH ranked AS (
+        SELECT delivery.id,
+               ROW_NUMBER() OVER (PARTITION BY delivery.group_id, delivery.device_id
+                                  ORDER BY delivery.next_attempt_at, delivery.created_at, delivery.id) AS position,
+               MIN(delivery.first_pending_at) OVER (PARTITION BY delivery.group_id, delivery.device_id)
+                   AS burst_started_at
+          FROM push_deliveries delivery
+         WHERE delivery.status = 'PENDING'
+    ),
+    kept AS (
+        UPDATE push_deliveries delivery
+           SET first_pending_at = ranked.burst_started_at
+          FROM ranked
+         WHERE delivery.id = ranked.id AND ranked.position = 1
+        RETURNING delivery.id
+    )
+    DELETE FROM push_deliveries delivery
+     USING ranked
+     WHERE delivery.id = ranked.id AND ranked.position > 1;
+
+    ALTER TABLE push_deliveries
+        DROP CONSTRAINT IF EXISTS uk_push_deliveries_notification_device;
+
+    ALTER TABLE push_deliveries
+        DROP COLUMN notification_id;
+END $$;
+
+ALTER TABLE push_deliveries
+    ALTER COLUMN group_id SET NOT NULL;
+
+ALTER TABLE push_deliveries
+    ALTER COLUMN first_pending_at SET NOT NULL;
+
+-- A burst coalesces into one PENDING row per group and device (a safety net:
+-- scheduling runs under the group lock and does not rely on it); earlier rows
+-- of the pair may be PROCESSING or finished
+CREATE UNIQUE INDEX IF NOT EXISTS uk_push_deliveries_group_device_pending
+    ON push_deliveries (group_id, device_id)
+    WHERE status = 'PENDING';
+
+-- Push state of a group (pending / in-flight deliveries) and the immediate claim
+CREATE INDEX IF NOT EXISTS idx_push_deliveries_group_unfinished
+    ON push_deliveries (group_id)
+    WHERE status IN ('PENDING', 'PROCESSING');

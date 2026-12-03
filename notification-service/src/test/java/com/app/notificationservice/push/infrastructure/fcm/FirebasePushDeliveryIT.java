@@ -94,8 +94,8 @@ class FirebasePushDeliveryIT {
 
         await().atMost(TIMEOUT).untilAsserted(() -> assertThat(onlyDelivery().status())
                 .isEqualTo(PushDeliveryStatus.SENT));
-        var notificationId = seeder.notifications().getFirst().id();
-        var collapseKey = String.format("post:%s", POST_ID);
+        var groupId = seeder.notifications().getFirst().groupId();
+        var collapseKey = String.format("group:%s", groupId);
         assertThat(pushNotificationSender).isInstanceOf(FirebasePushNotificationSender.class);
         assertThat(gateway.sent()).singleElement().satisfies(sent -> {
             assertThat(sent.transactionActive()).as("transaction open while calling FCM").isFalse();
@@ -104,8 +104,10 @@ class FirebasePushDeliveryIT {
             assertThat(json.path("token").asString()).isEqualTo(token);
             assertThat(json.path("notification").path("title").asString()).isEqualTo("New like");
             assertThat(json.path("notification").path("body").asString()).isEqualTo("alice liked your post");
-            assertThat(json.path("data").path("notificationId").asString()).isEqualTo(notificationId.toString());
+            assertThat(json.path("data").path("notificationId").asString()).isEqualTo(groupId.toString());
             assertThat(json.path("data").path("type").asString()).isEqualTo(NotificationType.POST_LIKE.name());
+            assertThat(json.path("data").path("category").asString()).isEqualTo("likes");
+            assertThat(json.path("data").path("actorCount").asString()).isEqualTo("1");
             assertThat(json.path("data").path("actorId").asString()).isEqualTo(ACTOR_ID.toString());
             assertThat(json.path("data").path("postId").asString()).isEqualTo(POST_ID.toString());
             assertThat(json.path("data").has("commentId")).isFalse();
@@ -116,6 +118,7 @@ class FirebasePushDeliveryIT {
             assertThat(json.path("apns").path("payload").path("aps").path("badge").asInt()).isEqualTo(1);
             assertThat(json.path("apns").path("payload").path("aps").path("thread-id").asString())
                     .isEqualTo(collapseKey);
+            assertThat(json.path("apns").path("headers").path("apns-collapse-id").asString()).isEqualTo(collapseKey);
         });
         assertThat(FirebaseApp.getApps()).extracting(FirebaseApp::getName)
                 .noneMatch(name -> name.startsWith(FirebaseMessagingGateway.APP_NAME_PREFIX));

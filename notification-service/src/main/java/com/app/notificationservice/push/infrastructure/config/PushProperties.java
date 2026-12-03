@@ -40,6 +40,10 @@ public class PushProperties {
     @NotNull
     private Retention retention = new Retention();
 
+    @Valid
+    @NotNull
+    private Grouping grouping = new Grouping();
+
     @AssertTrue(message = "notifications.push.ttl must be positive")
     public boolean isTtlPositive() {
         return ttl != null && ttl.isPositive();
@@ -120,6 +124,30 @@ public class PushProperties {
         @AssertTrue(message = "notifications.push.retention.period must be positive")
         public boolean isPeriodPositive() {
             return period != null && period.isPositive();
+        }
+    }
+
+    /** Debounce of the pushes of one inbox item (leading edge, then one trailing push per burst). */
+    @Data
+    public static class Grouping {
+
+        /** Every new activity of an item with a pending push moves that push back by this much. */
+        @NotNull
+        private Duration quietPeriod = Duration.ofSeconds(30);
+
+        /** A pending push is never moved beyond this long after the first activity it coalesces. */
+        @NotNull
+        private Duration maxWait = Duration.ofMinutes(2);
+
+        /** Shortest time between two pushes of the same item. */
+        @NotNull
+        private Duration cooldown = Duration.ofMinutes(1);
+
+        @AssertTrue(message = "notifications.push.grouping quiet-period and max-wait must be positive, "
+                + "quiet-period <= max-wait, and cooldown must not be negative")
+        public boolean isValid() {
+            return quietPeriod != null && maxWait != null && cooldown != null && quietPeriod.isPositive()
+                    && maxWait.isPositive() && quietPeriod.compareTo(maxWait) <= 0 && !cooldown.isNegative();
         }
     }
 }

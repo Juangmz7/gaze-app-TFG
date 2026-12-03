@@ -36,6 +36,7 @@ import com.app.notificationservice.push.testutil.FakePushNotificationSender;
 import com.app.notificationservice.push.testutil.PushTestConfiguration;
 import com.app.notificationservice.shared.infrastructure.mapper.JsonMapper;
 import com.app.notificationservice.shared.infrastructure.rabbitmq.config.RabbitMQProperties;
+import com.app.notificationservice.shared.testutil.ControllableClock;
 import com.app.notificationservice.shared.testutil.NotificationIntegrationSeeder;
 import com.app.notificationservice.shared.testutil.StoredPushDelivery;
 import com.app.notificationservice.shared.testutil.TestEventPublisher;
@@ -78,6 +79,8 @@ class PushDispatchIT {
     private JsonMapper jsonMapper;
     @Autowired
     private RabbitMQProperties rabbitMQProperties;
+    @Autowired
+    private ControllableClock clock;
 
     private NotificationIntegrationSeeder seeder;
 
@@ -86,6 +89,7 @@ class PushDispatchIT {
         seeder = new NotificationIntegrationSeeder(jdbcTemplate);
         seeder.reset();
         fakeSender.reset();
+        clock.reset();
         seeder.seedUser(ACTOR_ID, "alice", "ACCEPTED");
     }
 
@@ -120,19 +124,27 @@ class PushDispatchIT {
                 }));
         assertThat(fakeSender.messages()).extracting(message -> message.token().value())
                 .containsExactlyInAnyOrder(phone, tablet);
-        var notificationId = seeder.pushDeliveries().getFirst().notificationId();
+        var group = seeder.groupOf(seeder.notifications().stream()
+                .filter(notification -> notification.type() == NotificationType.POST_LIKE).findFirst().orElseThrow()
+                .id());
+        assertThat(seeder.pushDeliveries())
+                .allSatisfy(delivery -> assertThat(delivery.groupId()).isEqualTo(group.id()));
         assertThat(fakeSender.messages()).allSatisfy(message -> {
             assertThat(message.title()).isEqualTo("New like");
             assertThat(message.body()).isEqualTo("alice liked your post");
             assertThat(message.badge()).isEqualTo(2);
-            assertThat(message.collapseKey()).isEqualTo("post:" + POST_ID);
+            assertThat(message.collapseKey()).isEqualTo("group:" + group.id());
             assertThat(message.timeToLive()).isEqualTo(pushProperties.getTtl());
             assertThat(message.data()).containsOnly(
-                    entry("notificationId", notificationId.toString()),
+                    entry("notificationId", group.id().toString()),
                     entry("type", NotificationType.POST_LIKE.name()),
+                    entry("category", "likes"),
                     entry("actorId", ACTOR_ID.toString()),
-                    entry("postId", POST_ID.toString()));
+                    entry("actorCount", "1"),
+                    entry("postId", POST_ID.toString()),
+                    entry("lastActivityAt", group.lastActivityAt().toString()));
         });
+        assertThat(seeder.groupOf(group.latestNotificationId()).lastPushedAt()).isNotNull();
         assertPortNeverCalledInATransaction();
         assertSentFromTheApplicationTaskExecutor();
     }
@@ -226,17 +238,18 @@ class PushDispatchIT {
     }
 
     @Test
-    void shouldSkipADeliveryWhoseNotificationWasDeletedBeforeDispatchWithoutPushing() {
+    void shouldSkipADeliveryWhoseInboxItemWasDeletedBeforeDispatchWithoutPushing() {
         var deviceId = seeder.seedDevice(RECIPIENT_ID, DeviceTokenMother.token(), DevicePlatform.IOS, true);
-        var notificationId = seeder.seedNotification(NotificationType.POST_LIKE, RECIPIENT_ID, ACTOR_ID,
-                NotificationTarget.post(POST_ID), false);
-        var deliveryId = seeder.seedPendingPushDelivery(notificationId, deviceId);
-        jdbcTemplate.update("DELETE FROM notifications WHERE id = ?", notificationId);
+        var groupId = seeder.groupIdOf(seeder.seedNotification(NotificationType.POST_LIKE, RECIPIENT_ID, ACTOR_ID,
+                NotificationTarget.post(POST_ID), false));
+        var deliveryId = seeder.seedPendingPushDelivery(groupId, deviceId);
+        jdbcTemplate.update("DELETE FROM notifications WHERE group_id = ?", groupId);
+        jdbcTemplate.update("DELETE FROM notification_groups WHERE id = ?", groupId);
 
         pushDeliveryDispatcher.dispatch();
 
         assertThat(seeder.pushDelivery(deliveryId).status()).isEqualTo(PushDeliveryStatus.SKIPPED);
-        assertThat(seeder.pushDelivery(deliveryId).lastError()).isEqualTo("notification deleted");
+        assertThat(seeder.pushDelivery(deliveryId).lastError()).isEqualTo("inbox item deleted");
         assertThat(fakeSender.sent()).isEmpty();
     }
 
@@ -244,12 +257,12 @@ class PushDispatchIT {
     void shouldSendDeliveriesLeftPendingByAStoppedProcessAndReclaimExpiredLeases() {
         var pendingToken = DeviceTokenMother.token();
         var leasedToken = DeviceTokenMother.token();
-        var notificationId = seeder.seedNotification(NotificationType.POST_LIKE, RECIPIENT_ID, ACTOR_ID,
-                NotificationTarget.post(POST_ID), false);
-        var pending = seeder.seedPendingPushDelivery(notificationId,
+        var groupId = seeder.groupIdOf(seeder.seedNotification(NotificationType.POST_LIKE, RECIPIENT_ID, ACTOR_ID,
+                NotificationTarget.post(POST_ID), false));
+        var pending = seeder.seedPendingPushDelivery(groupId,
                 seeder.seedDevice(RECIPIENT_ID, pendingToken, DevicePlatform.IOS, true));
         var expiredLease = Instant.now().minus(pushProperties.getDispatcher().getLockTimeout()).minusSeconds(30);
-        var leased = seeder.seedPushDelivery(notificationId,
+        var leased = seeder.seedPushDelivery(groupId,
                 seeder.seedDevice(RECIPIENT_ID, leasedToken, DevicePlatform.ANDROID, true),
                 PushDeliveryStatus.PROCESSING, 1, expiredLease, Instant.now().minusSeconds(120),
                 Instant.now().minusSeconds(120));
@@ -271,13 +284,13 @@ class PushDispatchIT {
 
     @Test
     void shouldSendEachDeliveryOnceWithTwoConcurrentDispatchers() throws Exception {
-        var notificationId = seeder.seedNotification(NotificationType.POST_LIKE, RECIPIENT_ID, ACTOR_ID,
-                NotificationTarget.post(POST_ID), false);
+        var groupId = seeder.groupIdOf(seeder.seedNotification(NotificationType.POST_LIKE, RECIPIENT_ID, ACTOR_ID,
+                NotificationTarget.post(POST_ID), false));
         var tokens = new ArrayList<String>();
         for (int i = 0; i < 40; i++) {
             var token = DeviceTokenMother.token();
             tokens.add(token);
-            seeder.seedPendingPushDelivery(notificationId,
+            seeder.seedPendingPushDelivery(groupId,
                     seeder.seedDevice(RECIPIENT_ID, token, DevicePlatform.IOS, true));
         }
         var barrier = new CyclicBarrier(2);
@@ -323,7 +336,7 @@ class PushDispatchIT {
             assertThat(message.token().value()).isEqualTo(token);
             assertThat(message.body()).isEqualTo("alice liked your post");
             assertThat(message.badge()).isEqualTo(1);
-            assertThat(message.data()).containsEntry("notificationId", notification.id().toString())
+            assertThat(message.data()).containsEntry("notificationId", notification.groupId().toString())
                     .containsEntry("type", NotificationType.POST_LIKE.name())
                     .containsEntry("postId", POST_ID.toString());
         });

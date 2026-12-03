@@ -10,7 +10,6 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
-import jakarta.persistence.UniqueConstraint;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -19,8 +18,10 @@ import lombok.Setter;
 import com.app.notificationservice.push.domain.enums.PushDeliveryStatus;
 
 /**
- * One push of one notification to one device, claimed and released like an outbox row. The partial
- * index of unfinished rows lives in notification-service-prod.sql (JPA cannot express it).
+ * One push of one inbox item (notification group) to one device, claimed and released like an outbox row.
+ * A burst of activity coalesces into the single PENDING row of each (group, device). The partial indexes
+ * (unique PENDING row per group and device, unfinished rows) live in notification-service-prod.sql: JPA
+ * cannot express them (a unique {@code @Index} with a WHERE option is rendered as an inline constraint).
  */
 @Getter
 @Setter
@@ -29,10 +30,6 @@ import com.app.notificationservice.push.domain.enums.PushDeliveryStatus;
 @AllArgsConstructor
 @Table(
         name = "push_deliveries",
-        uniqueConstraints = @UniqueConstraint(
-                name = "uk_push_deliveries_notification_device",
-                columnNames = {"notification_id", "device_id"}
-        ),
         indexes = @Index(name = "idx_push_deliveries_created_at", columnList = "created_at")
 )
 public class PushDeliveryEntity {
@@ -41,8 +38,8 @@ public class PushDeliveryEntity {
     @Column(name = "id", nullable = false, updatable = false)
     private UUID id;
 
-    @Column(name = "notification_id", nullable = false, updatable = false)
-    private UUID notificationId;
+    @Column(name = "group_id", nullable = false, updatable = false)
+    private UUID groupId;
 
     @Column(name = "device_id", nullable = false, updatable = false)
     private UUID deviceId;
@@ -62,6 +59,9 @@ public class PushDeliveryEntity {
 
     @Column(name = "next_attempt_at", nullable = false)
     private Instant nextAttemptAt;
+
+    @Column(name = "first_pending_at", nullable = false)
+    private Instant firstPendingAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

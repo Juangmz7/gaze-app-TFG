@@ -179,9 +179,12 @@ public final class NotificationIntegrationSeeder {
         return deviceId;
     }
 
-    /** Inserts a delivery in any state, as the enqueue or an earlier dispatcher left it; returns its id. */
+    /**
+     * Inserts a delivery of the group in any state, as the scheduling or an earlier dispatcher left it
+     * (first_pending_at = createdAt); returns its id.
+     */
     public UUID seedPushDelivery(
-            UUID notificationId,
+            UUID groupId,
             UUID deviceId,
             PushDeliveryStatus status,
             int attempts,
@@ -190,20 +193,25 @@ public final class NotificationIntegrationSeeder {
             Instant createdAt) {
         var deliveryId = UUID.randomUUID();
         jdbcTemplate.update("""
-                INSERT INTO push_deliveries (id, notification_id, device_id, status, attempts, last_error, locked_at,
-                                             next_attempt_at, created_at, sent_at)
-                VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL)
-                """, deliveryId, Objects.requireNonNull(notificationId), Objects.requireNonNull(deviceId),
+                INSERT INTO push_deliveries (id, group_id, device_id, status, attempts, last_error, locked_at,
+                                             next_attempt_at, first_pending_at, created_at, sent_at)
+                VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL)
+                """, deliveryId, Objects.requireNonNull(groupId), Objects.requireNonNull(deviceId),
                 Objects.requireNonNull(status).name(), attempts, lockedAt == null ? null : Timestamp.from(lockedAt),
                 Timestamp.from(Objects.requireNonNull(nextAttemptAt)),
-                Timestamp.from(Objects.requireNonNull(createdAt)));
+                Timestamp.from(Objects.requireNonNull(createdAt)), Timestamp.from(createdAt));
         return deliveryId;
     }
 
-    /** A PENDING delivery that is due now, as the enqueue writes it. */
-    public UUID seedPendingPushDelivery(UUID notificationId, UUID deviceId) {
+    /** A PENDING delivery of the group that is due now, as the leading edge writes it. */
+    public UUID seedPendingPushDelivery(UUID groupId, UUID deviceId) {
         var now = Instant.now().minusSeconds(1);
-        return seedPushDelivery(notificationId, deviceId, PushDeliveryStatus.PENDING, 0, null, now, now);
+        return seedPushDelivery(groupId, deviceId, PushDeliveryStatus.PENDING, 0, null, now, now);
+    }
+
+    /** The group (inbox item) id of a notification. */
+    public UUID groupIdOf(UUID notificationId) {
+        return groupOf(notificationId).id();
     }
 
     public List<StoredPushDelivery> pushDeliveries() {
@@ -267,13 +275,14 @@ public final class NotificationIntegrationSeeder {
     private static StoredPushDelivery toStoredPushDelivery(ResultSet resultSet, int rowNumber) throws SQLException {
         return new StoredPushDelivery(
                 resultSet.getObject("id", UUID.class),
-                resultSet.getObject("notification_id", UUID.class),
+                resultSet.getObject("group_id", UUID.class),
                 resultSet.getObject("device_id", UUID.class),
                 PushDeliveryStatus.valueOf(resultSet.getString("status")),
                 resultSet.getInt("attempts"),
                 resultSet.getString("last_error"),
                 toInstant(resultSet.getTimestamp("locked_at")),
                 toInstant(resultSet.getTimestamp("next_attempt_at")),
+                toInstant(resultSet.getTimestamp("first_pending_at")),
                 toInstant(resultSet.getTimestamp("created_at")),
                 toInstant(resultSet.getTimestamp("sent_at"))
         );
@@ -314,7 +323,8 @@ public final class NotificationIntegrationSeeder {
                 resultSet.getInt("actor_count"),
                 toInstant(resultSet.getTimestamp("last_activity_at")),
                 toInstant(resultSet.getTimestamp("read_at")),
-                toInstant(resultSet.getTimestamp("created_at"))
+                toInstant(resultSet.getTimestamp("created_at")),
+                toInstant(resultSet.getTimestamp("last_pushed_at"))
         );
     }
 }
