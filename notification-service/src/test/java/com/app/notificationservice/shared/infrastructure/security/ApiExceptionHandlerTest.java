@@ -14,6 +14,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import com.app.notificationservice.device.domain.exception.InvalidDeviceTokenException;
 import com.app.notificationservice.notification.domain.exception.InvalidNotificationFilterException;
+import com.app.notificationservice.notification.domain.exception.InvalidNotificationIdsException;
 import com.app.notificationservice.notification.domain.exception.NotificationNotFoundException;
 import com.app.notificationservice.shared.domain.exception.DomainException;
 import com.app.notificationservice.shared.domain.exception.InvalidCursorException;
@@ -127,6 +128,8 @@ class ApiExceptionHandlerTest {
         assertThat(json.writeValueAsString(ApiErrorCode.INVALID_FILTER)).isEqualTo("\"invalid_filter\"");
         assertThat(json.writeValueAsString(ApiErrorCode.NOTIFICATION_NOT_FOUND))
                 .isEqualTo("\"notification_not_found\"");
+        assertThat(json.writeValueAsString(ApiErrorCode.INVALID_NOTIFICATION_IDS))
+                .isEqualTo("\"invalid_notification_ids\"");
     }
 
     @Test
@@ -156,6 +159,16 @@ class ApiExceptionHandlerTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(response.getBody().getErrorCode()).isEqualTo(ApiErrorCode.NOTIFICATION_NOT_FOUND);
         assertThat(response.getBody().getMessage()).contains(notificationId.toString());
+    }
+
+    @Test
+    void shouldMapInvalidNotificationIdsToBadRequestWithTheirFeatureCode() {
+        var response = apiExceptionHandler.handleInvalidNotificationIdsException(
+                new InvalidNotificationIdsException("ids must hold from 1 to 100 notification ids"), request());
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().getErrorCode()).isEqualTo(ApiErrorCode.INVALID_NOTIFICATION_IDS);
+        assertThat(response.getBody().getMessage()).isEqualTo("ids must hold from 1 to 100 notification ids");
     }
 
     private static MockHttpServletRequest request() {
