@@ -85,6 +85,19 @@ class NotificationProductionSchemaValidationIT {
     }
 
     @Test
+    void shouldCreateTheDeviceAndPushDeliveryKeysAndIndexesTheDispatchersRelyOn() {
+        applySchemaPatch(SCHEMA);
+
+        assertThat(indexDefinition("user_devices", "uk_user_devices_token")).contains("UNIQUE", "(token)");
+        assertThat(indexDefinition("user_devices", "idx_user_devices_user_id")).contains("(user_id)");
+        assertThat(indexDefinition("push_deliveries", "uk_push_deliveries_notification_device"))
+                .contains("UNIQUE", "(notification_id, device_id)");
+        assertThat(indexDefinition("push_deliveries", "idx_push_deliveries_unfinished"))
+                .contains("(next_attempt_at)", "WHERE", "'PENDING'", "'PROCESSING'");
+        assertThat(indexDefinition("push_deliveries", "idx_push_deliveries_created_at")).contains("(created_at)");
+    }
+
+    @Test
     void shouldNotDeclareForeignKeysTowardsTheReadModels() {
         applySchemaPatch(SCHEMA);
 

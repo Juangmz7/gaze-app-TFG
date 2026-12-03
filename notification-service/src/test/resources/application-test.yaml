@@ -9,6 +9,15 @@ outbox:
 notifications:
   push:
     enabled: false
+    # The scheduled dispatcher has no "-": a one-day delay keeps it from firing mid-suite;
+    # tests call PushDeliveryDispatcher / DispatchPushDeliveriesUseCase directly
+    dispatcher:
+      fixed-delay-ms: 86400000
+      initial-delay-ms: 86400000
+    # Tests call PushDeliveryRetentionService.run() directly
+    retention:
+      cron: "-"
+      lock-at-least-for: PT0S
 
 spring:
   # --- JPA / Hibernate ---

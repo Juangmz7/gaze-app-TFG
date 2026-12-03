@@ -12,14 +12,16 @@ import java.util.UUID;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import com.app.notificationservice.device.domain.enums.DevicePlatform;
 import com.app.notificationservice.notification.domain.enums.NotificationType;
 import com.app.notificationservice.notification.domain.model.Notification;
 import com.app.notificationservice.notification.domain.model.valueobj.ActorId;
 import com.app.notificationservice.notification.domain.model.valueobj.NotificationTarget;
 import com.app.notificationservice.notification.domain.model.valueobj.RecipientId;
 import com.app.notificationservice.notification.domain.model.valueobj.SourceEventId;
+import com.app.notificationservice.push.domain.enums.PushDeliveryStatus;
 
-/** Database setup and read-back shared by the integration tests (read models, notifications). */
+/** Database setup and read-back shared by the integration tests (read models, notifications, devices, pushes). */
 public final class NotificationIntegrationSeeder {
 
     private final JdbcTemplate jdbcTemplate;
@@ -29,7 +31,8 @@ public final class NotificationIntegrationSeeder {
     }
 
     public void reset() {
-        jdbcTemplate.execute("TRUNCATE TABLE notifications, users, blocks, posts, comments, collabs, processed_events");
+        jdbcTemplate.execute("TRUNCATE TABLE notifications, users, blocks, posts, comments, collabs, processed_events, "
+                + "user_devices, push_deliveries");
     }
 
     public void seedUser(UUID userId, String username, String accountStatus) {
@@ -89,6 +92,56 @@ public final class NotificationIntegrationSeeder {
         return notification.id().value();
     }
 
+    /** Inserts a device with this token for the user; returns its id. */
+    public UUID seedDevice(UUID userId, String token, DevicePlatform platform, boolean active) {
+        var deviceId = UUID.randomUUID();
+        var now = Timestamp.from(Instant.now());
+        jdbcTemplate.update("""
+                INSERT INTO user_devices (id, user_id, token, platform, active, created_at, last_seen_at,
+                                          deactivated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, deviceId, Objects.requireNonNull(userId), Objects.requireNonNull(token),
+                Objects.requireNonNull(platform).name(), active, now, now, active ? null : now);
+        return deviceId;
+    }
+
+    /** Inserts a delivery in any state, as the enqueue or an earlier dispatcher left it; returns its id. */
+    public UUID seedPushDelivery(
+            UUID notificationId,
+            UUID deviceId,
+            PushDeliveryStatus status,
+            int attempts,
+            Instant lockedAt,
+            Instant nextAttemptAt,
+            Instant createdAt) {
+        var deliveryId = UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO push_deliveries (id, notification_id, device_id, status, attempts, last_error, locked_at,
+                                             next_attempt_at, created_at, sent_at)
+                VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL)
+                """, deliveryId, Objects.requireNonNull(notificationId), Objects.requireNonNull(deviceId),
+                Objects.requireNonNull(status).name(), attempts, lockedAt == null ? null : Timestamp.from(lockedAt),
+                Timestamp.from(Objects.requireNonNull(nextAttemptAt)),
+                Timestamp.from(Objects.requireNonNull(createdAt)));
+        return deliveryId;
+    }
+
+    /** A PENDING delivery that is due now, as the enqueue writes it. */
+    public UUID seedPendingPushDelivery(UUID notificationId, UUID deviceId) {
+        var now = Instant.now().minusSeconds(1);
+        return seedPushDelivery(notificationId, deviceId, PushDeliveryStatus.PENDING, 0, null, now, now);
+    }
+
+    public List<StoredPushDelivery> pushDeliveries() {
+        return jdbcTemplate.query("SELECT * FROM push_deliveries ORDER BY created_at, id",
+                NotificationIntegrationSeeder::toStoredPushDelivery);
+    }
+
+    public StoredPushDelivery pushDelivery(UUID deliveryId) {
+        return jdbcTemplate.queryForObject("SELECT * FROM push_deliveries WHERE id = ?",
+                NotificationIntegrationSeeder::toStoredPushDelivery, Objects.requireNonNull(deliveryId));
+    }
+
     public List<StoredNotification> notifications() {
         return jdbcTemplate.query("SELECT * FROM notifications ORDER BY created_at, id",
                 NotificationIntegrationSeeder::toStoredNotification);
@@ -119,6 +172,25 @@ public final class NotificationIntegrationSeeder {
 
     public static Instant now() {
         return Instant.now().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    private static StoredPushDelivery toStoredPushDelivery(ResultSet resultSet, int rowNumber) throws SQLException {
+        return new StoredPushDelivery(
+                resultSet.getObject("id", UUID.class),
+                resultSet.getObject("notification_id", UUID.class),
+                resultSet.getObject("device_id", UUID.class),
+                PushDeliveryStatus.valueOf(resultSet.getString("status")),
+                resultSet.getInt("attempts"),
+                resultSet.getString("last_error"),
+                toInstant(resultSet.getTimestamp("locked_at")),
+                toInstant(resultSet.getTimestamp("next_attempt_at")),
+                toInstant(resultSet.getTimestamp("created_at")),
+                toInstant(resultSet.getTimestamp("sent_at"))
+        );
+    }
+
+    private static Instant toInstant(Timestamp timestamp) {
+        return timestamp == null ? null : timestamp.toInstant();
     }
 
     private static StoredNotification toStoredNotification(ResultSet resultSet, int rowNumber) throws SQLException {
