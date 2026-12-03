@@ -7,9 +7,11 @@ import java.util.UUID;
 
 import org.springframework.context.ApplicationEventPublisher;
 
+import com.app.notificationservice.notification.application.repository.NotificationGroupRepository;
 import com.app.notificationservice.notification.application.repository.NotificationRepository;
 import com.app.notificationservice.notification.application.usecase.CreateNotificationUseCase;
 import com.app.notificationservice.notification.domain.model.Notification;
+import com.app.notificationservice.notification.domain.model.valueobj.NotificationGroupId;
 import com.app.notificationservice.user.application.repository.BlockReadModelRepository;
 import com.app.notificationservice.user.application.repository.UserReadModelRepository;
 import com.app.notificationservice.user.domain.model.UserAccountStatus;
@@ -27,14 +29,18 @@ import static org.mockito.Mockito.when;
 public final class NotificationUseCaseTestSupport {
 
     public final NotificationRepository notificationRepository = mock(NotificationRepository.class);
+    public final NotificationGroupRepository notificationGroupRepository = mock(NotificationGroupRepository.class);
     public final UserReadModelRepository userReadModelRepository = mock(UserReadModelRepository.class);
     public final BlockReadModelRepository blockReadModelRepository = mock(BlockReadModelRepository.class);
     public final ApplicationEventPublisher applicationEventPublisher = mock(ApplicationEventPublisher.class);
     public final CreateNotificationUseCase createNotificationUseCase = new CreateNotificationUseCase(
-            notificationRepository, userReadModelRepository, blockReadModelRepository, applicationEventPublisher);
+            notificationRepository, notificationGroupRepository, userReadModelRepository, blockReadModelRepository,
+            applicationEventPublisher);
 
     public NotificationUseCaseTestSupport() {
         lenient().when(notificationRepository.insertIfAbsent(any())).thenReturn(true);
+        lenient().when(notificationGroupRepository.upsertFor(any()))
+                .thenAnswer(invocation -> new NotificationGroupId(UUID.randomUUID()));
     }
 
     public void givenBlocked(UUID userId, UUID otherUserId) {

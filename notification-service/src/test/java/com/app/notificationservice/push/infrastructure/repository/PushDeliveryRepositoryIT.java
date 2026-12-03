@@ -266,9 +266,10 @@ class PushDeliveryRepositoryIT {
         var postId = UUID.randomUUID();
         var commentId = UUID.randomUUID();
         seeder.seedUser(ACTOR_ID, "alice", "ACCEPTED");
-        seeder.seedComment(commentId, postId, ACTOR_ID, null);
+        var repliedCommentId = UUID.randomUUID();
+        seeder.seedComment(commentId, postId, ACTOR_ID, repliedCommentId);
         var notificationId = seeder.seedNotification(NotificationType.COMMENT_REPLY, RECIPIENT_ID, ACTOR_ID,
-                NotificationTarget.comment(postId, commentId), false);
+                NotificationTarget.reply(postId, commentId, repliedCommentId), false);
         seeder.seedNotification(NotificationType.FOLLOW, RECIPIENT_ID, OTHER_USER_ID, NotificationTarget.none(), false);
         seeder.seedNotification(NotificationType.POST_LIKE, RECIPIENT_ID, OTHER_USER_ID,
                 NotificationTarget.post(postId), true);
@@ -294,6 +295,25 @@ class PushDeliveryRepositoryIT {
         assertThat(view.token()).isEqualTo(token);
         assertThat(view.platform()).isEqualTo(DevicePlatform.ANDROID);
         assertThat(view.deviceActive()).isTrue();
+    }
+
+    @Test
+    void shouldCountUnreadInboxItemsNotIndividualNotificationsForTheBadge() {
+        var postId = UUID.randomUUID();
+        var notificationId = seeder.seedNotification(NotificationType.POST_LIKE, RECIPIENT_ID, ACTOR_ID,
+                NotificationTarget.post(postId), false);
+        seeder.seedNotification(NotificationType.POST_LIKE, RECIPIENT_ID, OTHER_USER_ID,
+                NotificationTarget.post(postId), false);
+        seeder.seedNotification(NotificationType.POST_LIKE, RECIPIENT_ID, UUID.randomUUID(),
+                NotificationTarget.post(postId), false);
+        seeder.seedNotification(NotificationType.POST_SHARE, RECIPIENT_ID, ACTOR_ID,
+                NotificationTarget.post(postId), true);
+        var deliveryId = seeder.seedPendingPushDelivery(notificationId, seedDevice());
+
+        var view = pushDeliveryRepository.findView(deliveryId).orElseThrow();
+
+        assertThat(seeder.notifications()).hasSize(4);
+        assertThat(view.unreadCount()).isEqualTo(1);
     }
 
     @Test

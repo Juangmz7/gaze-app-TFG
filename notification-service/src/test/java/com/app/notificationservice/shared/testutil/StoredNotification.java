@@ -16,6 +16,6 @@ public record StoredNotification(
         UUID collabId,
         UUID sourceEventId,
         Instant createdAt,
-        Instant readAt
+        UUID groupId
 ) {
 }
