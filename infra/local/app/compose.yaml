@@ -162,6 +162,12 @@ services:
       NOTIFICATIONS_PUSH_ENABLED: ${NOTIFICATIONS_PUSH_ENABLED:-false}
       FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
       FCM_CREDENTIALS_PATH: /run/secrets/fcm/service-account.json
+      # Read-signed actor pictures and post covers of the inbox: the same Azurite account and
+      # container as post-command-service; the well-known devstoreaccount1 key comes from
+      # application-dev.yaml. Signed URLs point at `azurite:10000`, which only resolves inside infra_net.
+      AZURE_STORAGE_ACCOUNT_URL: http://azurite:10000/devstoreaccount1
+      AZURE_STORAGE_CONTAINER: post-media-dev
+      MEDIA_READ_SAS_WINDOW: ${MEDIA_READ_SAS_WINDOW:-24h}
       <<: [*spring-rabbitmq, *keycloak-jwt, *spring-otlp]
     volumes:
       # Relative to this file: infra/local/app/secrets/fcm (git-ignored)
