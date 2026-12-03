@@ -55,11 +55,14 @@ CREATE TABLE IF NOT EXISTS shedlock (
     CONSTRAINT pk_shedlock PRIMARY KEY (name)
 );
 
--- --- Notifications (in-app inbox) ---
+-- --- Notifications (one row per action: source of truth for undo and dedup) ---
 -- Ids only: usernames, captions, previews and titles are joined from the read
 -- models when a notification is rendered. post_id / comment_id / collab_id are
--- set by type; read_at NULL = unread. dedup_key = type + actor + targets, so the
--- same action on the same target never notifies the same recipient twice.
+-- set by type. dedup_key = type + actor + targets, so the same action on the
+-- same target never notifies the same recipient twice. group_id = the inbox item
+-- (notification_groups) it is aggregated into, set in the inserting transaction;
+-- the read state lives on the group. Its index is created in part 2 (Task 71),
+-- after the column exists on older databases.
 -- No foreign keys towards the read models: projections arrive out of order.
 CREATE TABLE IF NOT EXISTS notifications (
     id UUID NOT NULL,
@@ -72,20 +75,15 @@ CREATE TABLE IF NOT EXISTS notifications (
     dedup_key VARCHAR(200) NOT NULL,
     source_event_id UUID NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    read_at TIMESTAMP WITH TIME ZONE,
+    group_id UUID,
     CONSTRAINT pk_notifications PRIMARY KEY (id),
     CONSTRAINT uk_notifications_source_event_recipient UNIQUE (source_event_id, recipient_id),
     CONSTRAINT uk_notifications_recipient_dedup_key UNIQUE (recipient_id, dedup_key)
 );
 
--- Inbox page (keyset on created_at, id)
+-- Per-action keyset (created_at, id)
 CREATE INDEX IF NOT EXISTS idx_notifications_recipient_created_at_id
     ON notifications (recipient_id, created_at DESC, id DESC);
-
--- Unread count
-CREATE INDEX IF NOT EXISTS idx_notifications_recipient_unread
-    ON notifications (recipient_id)
-    WHERE read_at IS NULL;
 
 -- Set-based cleanups (post / comment / collab deleted, user deleted, block created)
 CREATE INDEX IF NOT EXISTS idx_notifications_post_id
@@ -99,6 +97,48 @@ CREATE INDEX IF NOT EXISTS idx_notifications_collab_id
 
 CREATE INDEX IF NOT EXISTS idx_notifications_actor_id
     ON notifications (actor_id);
+
+-- --- Notification groups (the inbox projection) ---
+-- One inbox item per (recipient, type, group key): "alice and 3 others liked
+-- your post". group_key: post:{postId} (POST_LIKE, POST_COMMENT, POST_SHARE),
+-- comment:{repliedCommentId} (COMMENT_REPLY), comment:{commentId} (COMMENT_LIKE),
+-- day:{UTC date} (FOLLOW), notification:{notificationId} (collab types, never
+-- grouped). Everything but the key is recomputed from the group's notifications
+-- in the same transaction: the latest one (created_at, id) gives latest_* and the
+-- targets (comment_id = latest comment), actor_count = distinct actors still
+-- present, last_activity_at = newest created_at. read_at NULL = unread; a new
+-- activity reopens the item, an undo keeps its read state.
+CREATE TABLE IF NOT EXISTS notification_groups (
+    id UUID NOT NULL,
+    recipient_id UUID NOT NULL,
+    type VARCHAR(32) NOT NULL,
+    category VARCHAR(32) NOT NULL,
+    group_key VARCHAR(100) NOT NULL,
+    post_id UUID,
+    comment_id UUID,
+    collab_id UUID,
+    latest_notification_id UUID NOT NULL,
+    latest_actor_id UUID NOT NULL,
+    actor_count INTEGER NOT NULL,
+    last_activity_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    read_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    CONSTRAINT pk_notification_groups PRIMARY KEY (id),
+    CONSTRAINT uk_notification_groups_recipient_type_group_key UNIQUE (recipient_id, type, group_key)
+);
+
+-- Inbox page (keyset on last_activity_at, id)
+CREATE INDEX IF NOT EXISTS idx_notification_groups_recipient_last_activity_at_id
+    ON notification_groups (recipient_id, last_activity_at DESC, id DESC);
+
+-- Inbox page filtered by category (likes, comments, collaborations, other)
+CREATE INDEX IF NOT EXISTS idx_notification_groups_recipient_category_last_activity_at_id
+    ON notification_groups (recipient_id, category, last_activity_at DESC, id DESC);
+
+-- Unread count (push badge)
+CREATE INDEX IF NOT EXISTS idx_notification_groups_recipient_unread
+    ON notification_groups (recipient_id)
+    WHERE read_at IS NULL;
 
 -- --- Devices (push tokens) ---
 -- A token belongs to one user at a time: registering a known token moves it to
@@ -216,4 +256,130 @@ CREATE TABLE IF NOT EXISTS collabs (
 
 -- ===== 2. Tracked migrations =====
 
--- None yet: the first schema change of an existing table adds its step here.
+-- --- Task 71: inbox grouping (notification_groups) ---
+-- notifications gets group_id; the notifications of databases that predate it
+-- are backfilled into their groups (keys as in the domain's GroupKey; a row whose
+-- key cannot be derived, e.g. a reply whose comment row is unknown, stays
+-- ungrouped as notification:{id}), the groups are
+-- recomputed from their notifications and inherit the read state (read only when
+-- every notification was read, at the latest read_at). Then the per-notification
+-- read state is dropped. Re-running it is a no-op: the backfill only touches
+-- notifications without group_id.
+ALTER TABLE notifications
+    ADD COLUMN IF NOT EXISTS group_id UUID;
+
+-- Recompute of a group, removal of the groups of deleted notifications
+CREATE INDEX IF NOT EXISTS idx_notifications_group_id
+    ON notifications (group_id);
+
+DO $$
+DECLARE
+    backfilled_groups UUID[];
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM notifications WHERE group_id IS NULL) THEN
+        RETURN;
+    END IF;
+
+    CREATE TEMPORARY TABLE task71_notification_group_keys ON COMMIT DROP AS
+    SELECT notification.id,
+           notification.recipient_id,
+           notification.type,
+           COALESCE(CASE
+                        WHEN notification.type IN ('POST_LIKE', 'POST_COMMENT', 'POST_SHARE')
+                            THEN 'post:' || notification.post_id
+                        WHEN notification.type = 'COMMENT_REPLY'
+                            THEN 'comment:' || reply.reply_to
+                        WHEN notification.type = 'COMMENT_LIKE'
+                            THEN 'comment:' || notification.comment_id
+                        WHEN notification.type = 'FOLLOW'
+                            THEN 'day:' || to_char(notification.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+                    END,
+                    'notification:' || notification.id) AS group_key
+      FROM notifications notification
+      LEFT JOIN comments reply
+             ON reply.comment_id = notification.comment_id AND notification.type = 'COMMENT_REPLY'
+     WHERE notification.group_id IS NULL;
+
+    INSERT INTO notification_groups (id, recipient_id, type, category, group_key, post_id, comment_id,
+                                     collab_id, latest_notification_id, latest_actor_id, actor_count,
+                                     last_activity_at, read_at, created_at)
+    SELECT DISTINCT ON (keyed.recipient_id, keyed.type, keyed.group_key)
+           gen_random_uuid(),
+           keyed.recipient_id,
+           keyed.type,
+           CASE
+               WHEN keyed.type IN ('POST_LIKE', 'COMMENT_LIKE') THEN 'LIKES'
+               WHEN keyed.type IN ('POST_COMMENT', 'COMMENT_REPLY') THEN 'COMMENTS'
+               WHEN keyed.type IN ('COLLAB_REQUEST', 'COLLAB_REQUEST_ACCEPTED', 'COLLAB_REQUEST_DECLINED')
+                   THEN 'COLLABORATIONS'
+               ELSE 'OTHER'
+           END,
+           keyed.group_key,
+           notification.post_id,
+           notification.comment_id,
+           notification.collab_id,
+           notification.id,
+           notification.actor_id,
+           1,
+           notification.created_at,
+           NULL,
+           now()
+      FROM task71_notification_group_keys keyed
+      JOIN notifications notification ON notification.id = keyed.id
+     ORDER BY keyed.recipient_id, keyed.type, keyed.group_key, notification.created_at DESC, notification.id DESC
+    ON CONFLICT (recipient_id, type, group_key) DO NOTHING;
+
+    WITH linked AS (
+        UPDATE notifications notification
+           SET group_id = grp.id
+          FROM task71_notification_group_keys keyed
+          JOIN notification_groups grp
+            ON grp.recipient_id = keyed.recipient_id AND grp.type = keyed.type AND grp.group_key = keyed.group_key
+         WHERE notification.id = keyed.id
+        RETURNING notification.group_id
+    )
+    SELECT array_agg(DISTINCT group_id) INTO backfilled_groups FROM linked;
+
+    UPDATE notification_groups grp
+       SET latest_notification_id = latest.id,
+           latest_actor_id = latest.actor_id,
+           post_id = latest.post_id,
+           comment_id = latest.comment_id,
+           collab_id = latest.collab_id,
+           actor_count = activity.actor_count,
+           last_activity_at = activity.last_activity_at
+      FROM (SELECT DISTINCT ON (member.group_id)
+                   member.group_id, member.id, member.actor_id, member.post_id, member.comment_id, member.collab_id
+              FROM notifications member
+             WHERE member.group_id = ANY(backfilled_groups)
+             ORDER BY member.group_id, member.created_at DESC, member.id DESC) latest
+      JOIN (SELECT member.group_id,
+                   COUNT(DISTINCT member.actor_id) AS actor_count,
+                   MAX(member.created_at) AS last_activity_at
+              FROM notifications member
+             WHERE member.group_id = ANY(backfilled_groups)
+             GROUP BY member.group_id) activity ON activity.group_id = latest.group_id
+     WHERE grp.id = latest.group_id;
+
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'notifications'
+                  AND column_name = 'read_at') THEN
+        UPDATE notification_groups grp
+           SET read_at = CASE WHEN read_state.unread > 0 THEN NULL ELSE read_state.last_read_at END
+          FROM (SELECT member.group_id,
+                       COUNT(*) FILTER (WHERE member.read_at IS NULL) AS unread,
+                       MAX(member.read_at) AS last_read_at
+                  FROM notifications member
+                 WHERE member.group_id = ANY(backfilled_groups)
+                 GROUP BY member.group_id) read_state
+         WHERE grp.id = read_state.group_id;
+    END IF;
+
+    DROP TABLE task71_notification_group_keys;
+END $$;
+
+DROP INDEX IF EXISTS idx_notifications_recipient_unread;
+
+ALTER TABLE notifications
+    DROP COLUMN IF EXISTS read_at;
