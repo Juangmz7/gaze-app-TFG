@@ -6,13 +6,18 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.orm.jpa.JpaVendorAdapter;
 import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
 import org.springframework.orm.jpa.hibernate.SpringBeanContainer;
@@ -29,6 +34,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 @Testcontainers
 class NotificationProductionSchemaValidationIT {
@@ -74,14 +80,81 @@ class NotificationProductionSchemaValidationIT {
                 .contains("UNIQUE", "(recipient_id, dedup_key)");
         assertThat(indexDefinition("notifications", "idx_notifications_recipient_created_at_id"))
                 .contains("(recipient_id, created_at DESC, id DESC)");
-        assertThat(indexDefinition("notifications", "idx_notifications_recipient_unread"))
-                .contains("(recipient_id)", "WHERE (read_at IS NULL)");
+        assertThat(indexDefinition("notifications", "idx_notifications_group_id")).contains("(group_id)");
         assertThat(indexDefinition("notifications", "idx_notifications_post_id")).contains("(post_id)");
         assertThat(indexDefinition("notifications", "idx_notifications_comment_id")).contains("(comment_id)");
         assertThat(indexDefinition("notifications", "idx_notifications_collab_id")).contains("(collab_id)");
         assertThat(indexDefinition("notifications", "idx_notifications_actor_id")).contains("(actor_id)");
         assertThat(indexDefinition("comments", "idx_comments_reply_to")).contains("(reply_to)");
         assertThat(indexDefinition("blocks", "pk_blocks")).contains("(blocker_id, blocked_id)");
+    }
+
+    @Test
+    void shouldCreateTheGroupKeysAndIndexesTheInboxAndTheBadgeRelyOn() {
+        applySchemaPatch(SCHEMA);
+
+        assertThat(indexDefinition("notification_groups", "uk_notification_groups_recipient_type_group_key"))
+                .contains("UNIQUE", "(recipient_id, type, group_key)");
+        assertThat(indexDefinition("notification_groups", "idx_notification_groups_recipient_last_activity_at_id"))
+                .contains("(recipient_id, last_activity_at DESC, id DESC)");
+        assertThat(indexDefinition("notification_groups",
+                "idx_notification_groups_recipient_category_last_activity_at_id"))
+                .contains("(recipient_id, category, last_activity_at DESC, id DESC)");
+        assertThat(indexDefinition("notification_groups", "idx_notification_groups_recipient_unread"))
+                .contains("(recipient_id)", "WHERE (read_at IS NULL)");
+        assertThat(columnExists("notifications", "read_at")).isFalse();
+        assertThat(indexExists("idx_notifications_recipient_unread")).isFalse();
+    }
+
+    @Test
+    void shouldBackfillTheGroupsOfATask68DatabaseCarryTheReadStateAndDropTheNotificationReadState() {
+        createTask68NotificationsShape();
+        var legacy = seedTask68Notifications();
+
+        applySchemaPatch(SCHEMA);
+
+        var jdbc = jdbc();
+        assertThat(columnExists("notifications", "read_at")).isFalse();
+        assertThat(indexExists("idx_notifications_recipient_unread")).isFalse();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notifications WHERE group_id IS NULL", Integer.class))
+                .isZero();
+        assertThat(jdbc.queryForList("""
+                SELECT type, group_key, actor_count, latest_actor_id, comment_id, read_at IS NULL AS unread
+                  FROM notification_groups
+                """)).extracting(row -> tuple(row.get("type"), row.get("group_key"), row.get("actor_count"),
+                        row.get("latest_actor_id"), row.get("comment_id"), row.get("unread")))
+                .containsExactlyInAnyOrder(
+                        tuple("COLLAB_REQUEST", "notification:%s".formatted(legacy.firstRequest()), 1,
+                                legacy.actorA(), null, true),
+                        tuple("COLLAB_REQUEST", "notification:%s".formatted(legacy.secondRequest()), 1,
+                                legacy.actorB(), null, true),
+                        tuple("COMMENT_REPLY", "comment:%s".formatted(legacy.repliedComment()), 2, legacy.actorB(),
+                                legacy.latestReply(), true),
+                        tuple("COMMENT_REPLY", "notification:%s".formatted(legacy.orphanReplyNotification()), 1,
+                                legacy.actorC(), legacy.orphanReply(), true),
+                        tuple("FOLLOW", "day:2026-12-01", 2, legacy.actorB(), null, false),
+                        tuple("FOLLOW", "day:2026-12-02", 1, legacy.actorC(), null, true),
+                        tuple("POST_COMMENT", "post:%s".formatted(legacy.post()), 1, legacy.actorA(),
+                                legacy.latestComment(), true),
+                        tuple("POST_LIKE", "post:%s".formatted(legacy.post()), 3, legacy.actorC(), null, true),
+                        tuple("POST_LIKE", "post:%s".formatted(legacy.readPost()), 2, legacy.actorB(), null, false));
+        assertThat(jdbc.queryForObject("""
+                SELECT read_at FROM notification_groups WHERE group_key = 'day:2026-12-01'
+                """, Timestamp.class).toInstant()).isEqualTo(Instant.parse("2026-12-02T08:00:00Z"));
+        assertThat(jdbc.queryForObject("""
+                SELECT last_activity_at FROM notification_groups WHERE type = 'POST_LIKE' AND actor_count = 3
+                """, Timestamp.class).toInstant()).isEqualTo(Instant.parse("2026-12-01T10:02:00Z"));
+        assertThatNoException().isThrownBy(() -> bootstrapSchema("validate"));
+
+        var groupsAfterFirstRun = jdbc.queryForList("SELECT * FROM notification_groups ORDER BY id");
+        var linksAfterFirstRun = jdbc.queryForList("SELECT id, group_id FROM notifications ORDER BY id");
+
+        applySchemaPatch(SCHEMA);
+
+        assertThat(jdbc.queryForList("SELECT * FROM notification_groups ORDER BY id")).isEqualTo(groupsAfterFirstRun);
+        assertThat(jdbc.queryForList("SELECT id, group_id FROM notifications ORDER BY id"))
+                .isEqualTo(linksAfterFirstRun);
+        assertThatNoException().isThrownBy(() -> bootstrapSchema("validate"));
     }
 
     @Test
@@ -126,6 +199,144 @@ class NotificationProductionSchemaValidationIT {
         applySchemaPatch(SCHEMA);
 
         assertThatNoException().isThrownBy(() -> bootstrapSchema("validate"));
+    }
+
+    /** The notifications table and its unread index as task 68 created them (before group_id). */
+    private void createTask68NotificationsShape() {
+        execute("""
+                CREATE TABLE notifications (
+                    id UUID NOT NULL,
+                    recipient_id UUID NOT NULL,
+                    actor_id UUID NOT NULL,
+                    type VARCHAR(32) NOT NULL,
+                    post_id UUID,
+                    comment_id UUID,
+                    collab_id UUID,
+                    dedup_key VARCHAR(200) NOT NULL,
+                    source_event_id UUID NOT NULL,
+                    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                    read_at TIMESTAMP WITH TIME ZONE,
+                    CONSTRAINT pk_notifications PRIMARY KEY (id),
+                    CONSTRAINT uk_notifications_source_event_recipient UNIQUE (source_event_id, recipient_id),
+                    CONSTRAINT uk_notifications_recipient_dedup_key UNIQUE (recipient_id, dedup_key)
+                );
+                CREATE INDEX idx_notifications_recipient_unread
+                    ON notifications (recipient_id)
+                    WHERE read_at IS NULL;
+                CREATE TABLE comments (
+                    comment_id UUID NOT NULL,
+                    post_id UUID NOT NULL,
+                    author_id UUID NOT NULL,
+                    reply_to UUID,
+                    preview VARCHAR(100),
+                    deleted BOOLEAN NOT NULL,
+                    last_event_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                    CONSTRAINT pk_comments PRIMARY KEY (comment_id)
+                );
+                """);
+    }
+
+    private LegacyData seedTask68Notifications() {
+        var data = new LegacyData(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        var collabId = UUID.randomUUID();
+        var firstReply = UUID.randomUUID();
+        var firstComment = UUID.randomUUID();
+        var read = "2026-12-02T08:00:00Z";
+        var jdbc = jdbc();
+        jdbc.update("INSERT INTO comments VALUES (?, ?, ?, NULL, 'parent', false, now())",
+                data.repliedComment(), data.post(), data.recipient());
+        jdbc.update("INSERT INTO comments VALUES (?, ?, ?, ?, 'first', false, now())",
+                firstReply, data.post(), data.actorA(), data.repliedComment());
+        jdbc.update("INSERT INTO comments VALUES (?, ?, ?, ?, 'second', false, now())",
+                data.latestReply(), data.post(), data.actorB(), data.repliedComment());
+
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorA(), "POST_LIKE", data.post(), null, null,
+                "2026-12-01T10:00:00Z", read);
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorB(), "POST_LIKE", data.post(), null, null,
+                "2026-12-01T10:01:00Z", read);
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorC(), "POST_LIKE", data.post(), null, null,
+                "2026-12-01T10:02:00Z", null);
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorA(), "POST_LIKE", data.readPost(), null, null,
+                "2026-12-01T09:00:00Z", "2026-12-01T12:00:00Z");
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorB(), "POST_LIKE", data.readPost(), null, null,
+                "2026-12-01T09:30:00Z", read);
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorA(), "POST_COMMENT", data.post(), firstComment,
+                null, "2026-12-01T11:00:00Z", null);
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorA(), "POST_COMMENT", data.post(),
+                data.latestComment(), null, "2026-12-01T11:05:00Z", null);
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorA(), "COMMENT_REPLY", data.post(), firstReply,
+                null, "2026-12-01T12:00:00Z", read);
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorB(), "COMMENT_REPLY", data.post(),
+                data.latestReply(), null, "2026-12-01T12:05:00Z", null);
+        legacyNotification(jdbc, data.orphanReplyNotification(), data, data.actorC(), "COMMENT_REPLY", data.post(),
+                data.orphanReply(), null, "2026-12-01T12:10:00Z", null);
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorA(), "FOLLOW", null, null, null,
+                "2026-12-01T00:30:00Z", "2026-12-01T20:00:00Z");
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorB(), "FOLLOW", null, null, null,
+                "2026-12-01T23:30:00Z", read);
+        legacyNotification(jdbc, UUID.randomUUID(), data, data.actorC(), "FOLLOW", null, null, null,
+                "2026-12-02T00:30:00Z", null);
+        legacyNotification(jdbc, data.firstRequest(), data, data.actorA(), "COLLAB_REQUEST", null, null, collabId,
+                "2026-12-01T13:00:00Z", null);
+        legacyNotification(jdbc, data.secondRequest(), data, data.actorB(), "COLLAB_REQUEST", null, null, collabId,
+                "2026-12-01T13:05:00Z", null);
+        return data;
+    }
+
+    private static void legacyNotification(
+            JdbcTemplate jdbc,
+            UUID id,
+            LegacyData data,
+            UUID actorId,
+            String type,
+            UUID postId,
+            UUID commentId,
+            UUID collabId,
+            String createdAt,
+            String readAt) {
+        jdbc.update("""
+                INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, collab_id, dedup_key,
+                                           source_event_id, created_at, read_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, id, data.recipient(), actorId, type, postId, commentId, collabId, id.toString(),
+                UUID.randomUUID(), Timestamp.from(Instant.parse(createdAt)),
+                readAt == null ? null : Timestamp.from(Instant.parse(readAt)));
+    }
+
+    private record LegacyData(
+            UUID recipient,
+            UUID actorA,
+            UUID actorB,
+            UUID actorC,
+            UUID post,
+            UUID readPost,
+            UUID latestComment,
+            UUID repliedComment,
+            UUID latestReply,
+            UUID orphanReply,
+            UUID orphanReplyNotification,
+            UUID firstRequest,
+            UUID secondRequest
+    ) {
+    }
+
+    private JdbcTemplate jdbc() {
+        return new JdbcTemplate(new DriverManagerDataSource(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()));
+    }
+
+    private boolean columnExists(String tableName, String columnName) {
+        return Boolean.TRUE.equals(jdbc().queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                                WHERE table_schema = 'public' AND table_name = ? AND column_name = ?)
+                """, Boolean.class, tableName, columnName));
+    }
+
+    private boolean indexExists(String indexName) {
+        return Boolean.TRUE.equals(jdbc().queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = ?)", Boolean.class, indexName));
     }
 
     private String indexDefinition(String tableName, String indexName) {

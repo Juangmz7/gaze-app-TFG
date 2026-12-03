@@ -19,9 +19,10 @@ import lombok.Setter;
 import com.app.notificationservice.notification.domain.enums.NotificationType;
 
 /**
- * One in-app notification. It stores ids only: the display data (usernames, captions, previews,
- * titles) is joined from the read models when it is rendered. The partial unread index lives in
- * notification-service-prod.sql (JPA cannot express it).
+ * One action that notified a recipient (a like, a comment, a follow, ...): the source of truth for
+ * undo and deduplication. It stores ids only: the display data (usernames, captions, previews, titles) is
+ * joined from the read models when it is rendered. The inbox shows its group (notification_groups), which
+ * also holds the read state; group_id is set in the transaction that inserts the row.
  */
 @Getter
 @Setter
@@ -48,7 +49,8 @@ import com.app.notificationservice.notification.domain.enums.NotificationType;
                 @Index(name = "idx_notifications_post_id", columnList = "post_id"),
                 @Index(name = "idx_notifications_comment_id", columnList = "comment_id"),
                 @Index(name = "idx_notifications_collab_id", columnList = "collab_id"),
-                @Index(name = "idx_notifications_actor_id", columnList = "actor_id")
+                @Index(name = "idx_notifications_actor_id", columnList = "actor_id"),
+                @Index(name = "idx_notifications_group_id", columnList = "group_id")
         }
 )
 public class NotificationEntity {
@@ -85,6 +87,6 @@ public class NotificationEntity {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
-    @Column(name = "read_at")
-    private Instant readAt;
+    @Column(name = "group_id")
+    private UUID groupId;
 }

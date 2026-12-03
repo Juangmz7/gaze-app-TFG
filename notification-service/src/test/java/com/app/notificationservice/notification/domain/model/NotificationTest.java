@@ -10,6 +10,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import com.app.notificationservice.notification.domain.enums.NotificationType;
 import com.app.notificationservice.notification.domain.exception.InvalidNotificationException;
 import com.app.notificationservice.notification.domain.model.valueobj.ActorId;
+import com.app.notificationservice.notification.domain.model.valueobj.GroupKey;
 import com.app.notificationservice.notification.domain.model.valueobj.NotificationTarget;
 import com.app.notificationservice.notification.domain.model.valueobj.RecipientId;
 import com.app.notificationservice.notification.domain.model.valueobj.SourceEventId;
@@ -24,6 +25,7 @@ class NotificationTest {
     private static final ActorId ACTOR = new ActorId(UUID.randomUUID());
     private static final UUID POST_ID = UUID.randomUUID();
     private static final UUID COMMENT_ID = UUID.randomUUID();
+    private static final UUID REPLIED_COMMENT_ID = UUID.randomUUID();
     private static final UUID COLLAB_ID = UUID.randomUUID();
     private static final Instant OCCURRED_AT = Instant.parse("2026-12-01T10:15:30.123456789Z");
 
@@ -56,8 +58,12 @@ class NotificationTest {
                 .isInstanceOf(InvalidNotificationException.class).hasMessageContaining("postId");
         assertThatThrownBy(() -> Notification.postComment(EVENT, RECIPIENT, ACTOR, POST_ID, null, OCCURRED_AT))
                 .isInstanceOf(InvalidNotificationException.class).hasMessageContaining("commentId");
-        assertThatThrownBy(() -> Notification.commentReply(EVENT, RECIPIENT, ACTOR, null, COMMENT_ID, OCCURRED_AT))
+        assertThatThrownBy(() -> Notification.commentReply(EVENT, RECIPIENT, ACTOR, null, COMMENT_ID,
+                REPLIED_COMMENT_ID, OCCURRED_AT))
                 .isInstanceOf(InvalidNotificationException.class).hasMessageContaining("postId");
+        assertThatThrownBy(() -> Notification.commentReply(EVENT, RECIPIENT, ACTOR, POST_ID, COMMENT_ID, null,
+                OCCURRED_AT))
+                .isInstanceOf(InvalidNotificationException.class).hasMessageContaining("repliedCommentId");
         assertThatThrownBy(() -> Notification.commentLike(EVENT, RECIPIENT, ACTOR, POST_ID, null, OCCURRED_AT))
                 .isInstanceOf(InvalidNotificationException.class).hasMessageContaining("commentId");
         assertThatThrownBy(() -> Notification.collabRequest(EVENT, RECIPIENT, ACTOR, null, OCCURRED_AT))
@@ -104,6 +110,32 @@ class NotificationTest {
                 NotificationType.POST_LIKE, EVENT, RECIPIENT, ACTOR, NotificationTarget.comment(POST_ID, COMMENT_ID),
                 OCCURRED_AT))
                 .isInstanceOf(InvalidNotificationException.class);
+        assertThatThrownBy(() -> Notification.create(
+                NotificationType.POST_COMMENT, EVENT, RECIPIENT, ACTOR,
+                NotificationTarget.reply(POST_ID, COMMENT_ID, REPLIED_COMMENT_ID), OCCURRED_AT))
+                .isInstanceOf(InvalidNotificationException.class);
+    }
+
+    @Test
+    void shouldRejectAReplyWithoutTheCommentItReplies() {
+        var replyWithoutRepliedComment = NotificationTarget.comment(POST_ID, COMMENT_ID);
+
+        assertThatThrownBy(() -> Notification.create(
+                NotificationType.COMMENT_REPLY, EVENT, RECIPIENT, ACTOR, replyWithoutRepliedComment, OCCURRED_AT))
+                .isInstanceOf(InvalidNotificationException.class)
+                .hasMessageContaining("repliedCommentId");
+    }
+
+    @Test
+    void shouldExposeTheGroupKeyOfItsTypeAndTarget() {
+        var like = Notification.postLike(EVENT, RECIPIENT, ACTOR, POST_ID, OCCURRED_AT);
+        var reply = Notification.commentReply(EVENT, RECIPIENT, ACTOR, POST_ID, COMMENT_ID, REPLIED_COMMENT_ID,
+                OCCURRED_AT);
+        var request = Notification.collabRequest(EVENT, RECIPIENT, ACTOR, COLLAB_ID, OCCURRED_AT);
+
+        assertThat(like.groupKey()).isEqualTo(new GroupKey("post:%s".formatted(POST_ID)));
+        assertThat(reply.groupKey()).isEqualTo(new GroupKey("comment:%s".formatted(REPLIED_COMMENT_ID)));
+        assertThat(request.groupKey()).isEqualTo(new GroupKey("notification:%s".formatted(request.id().value())));
     }
 
     @Test
@@ -140,7 +172,8 @@ class NotificationTest {
         return switch (type) {
             case FOLLOW -> NotificationTarget.none();
             case POST_LIKE, POST_SHARE -> NotificationTarget.post(POST_ID);
-            case POST_COMMENT, COMMENT_REPLY, COMMENT_LIKE -> NotificationTarget.comment(POST_ID, COMMENT_ID);
+            case POST_COMMENT, COMMENT_LIKE -> NotificationTarget.comment(POST_ID, COMMENT_ID);
+            case COMMENT_REPLY -> NotificationTarget.reply(POST_ID, COMMENT_ID, REPLIED_COMMENT_ID);
             case COLLAB_REQUEST, COLLAB_REQUEST_ACCEPTED, COLLAB_REQUEST_DECLINED ->
                     NotificationTarget.collab(COLLAB_ID);
         };

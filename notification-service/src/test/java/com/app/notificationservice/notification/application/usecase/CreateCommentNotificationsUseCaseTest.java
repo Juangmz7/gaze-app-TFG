@@ -79,8 +79,11 @@ class CreateCommentNotificationsUseCaseTest {
                         tuple(NotificationType.COMMENT_REPLY, REPLIED_AUTHOR_ID),
                         tuple(NotificationType.POST_COMMENT, POST_OWNER_ID));
         assertThat(support.insertedNotifications())
-                .allSatisfy(notification -> assertThat(notification.target())
-                        .isEqualTo(NotificationTarget.comment(POST_ID, COMMENT_ID)));
+                .extracting(Notification::target, notification -> notification.groupKey().value())
+                .containsExactly(
+                        tuple(NotificationTarget.reply(POST_ID, COMMENT_ID, REPLIED_COMMENT_ID),
+                                "comment:%s".formatted(REPLIED_COMMENT_ID)),
+                        tuple(NotificationTarget.comment(POST_ID, COMMENT_ID), "post:%s".formatted(POST_ID)));
     }
 
     @Test

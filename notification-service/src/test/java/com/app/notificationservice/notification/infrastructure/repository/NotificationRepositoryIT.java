@@ -14,11 +14,13 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.app.notificationservice.TestcontainersConfiguration;
+import com.app.notificationservice.notification.application.dto.RemovedNotifications;
 import com.app.notificationservice.notification.application.repository.NotificationRepository;
 import com.app.notificationservice.notification.domain.enums.NotificationType;
 import com.app.notificationservice.notification.domain.model.Notification;
 import com.app.notificationservice.notification.domain.model.NotificationRemoval;
 import com.app.notificationservice.notification.domain.model.valueobj.ActorId;
+import com.app.notificationservice.notification.domain.model.valueobj.NotificationGroupId;
 import com.app.notificationservice.notification.domain.model.valueobj.NotificationTarget;
 import com.app.notificationservice.notification.domain.model.valueobj.RecipientId;
 import com.app.notificationservice.notification.domain.model.valueobj.SourceEventId;
@@ -53,7 +55,7 @@ class NotificationRepositoryIT {
     }
 
     @Test
-    void shouldInsertANotificationWithItsIdsAndNoReadTimestamp() {
+    void shouldInsertANotificationWithItsIdsAndNoGroupUntilItIsAssigned() {
         var notification = like(UUID.randomUUID(), RECIPIENT_ID, ACTOR_ID);
 
         var inserted = inTransaction(() -> notificationRepository.insertIfAbsent(notification));
@@ -66,7 +68,7 @@ class NotificationRepositoryIT {
             assertThat(stored.commentId()).isNull();
             assertThat(stored.collabId()).isNull();
             assertThat(stored.createdAt()).isEqualTo(OCCURRED_AT);
-            assertThat(stored.readAt()).isNull();
+            assertThat(stored.groupId()).isNull();
         });
     }
 
@@ -105,13 +107,16 @@ class NotificationRepositoryIT {
         var reverse = seeder.seedNotification(NotificationType.FOLLOW, ACTOR_ID, RECIPIENT_ID,
                 NotificationTarget.none(), false);
 
+        var follow = seeder.groupOf(seeder.notificationIds().getFirst());
+
         var removed = inTransaction(() -> notificationRepository.remove(
                 NotificationRemoval.follow(ACTOR_ID, RECIPIENT_ID)));
         var removedAgain = inTransaction(() -> notificationRepository.remove(
                 NotificationRemoval.follow(ACTOR_ID, RECIPIENT_ID)));
 
-        assertThat(removed).isEqualTo(1);
-        assertThat(removedAgain).isZero();
+        assertThat(removed.count()).isEqualTo(1);
+        assertThat(removed.groupIds()).containsExactly(new NotificationGroupId(follow.id()));
+        assertThat(removedAgain).isEqualTo(RemovedNotifications.none());
         assertThat(seeder.notificationIds()).containsExactlyInAnyOrder(otherFollower, reverse);
     }
 
@@ -125,7 +130,7 @@ class NotificationRepositoryIT {
         var removed = inTransaction(() -> notificationRepository.remove(
                 NotificationRemoval.postLike(ACTOR_ID, POST_ID)));
 
-        assertThat(removed).isEqualTo(1);
+        assertThat(removed.count()).isEqualTo(1);
         assertThat(seeder.notificationIds()).containsExactly(share);
     }
 

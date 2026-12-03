@@ -129,7 +129,7 @@ class PostEventsRabbitMQListenerIT {
             assertThat(notification.postId()).isEqualTo(POST_ID);
             assertThat(notification.sourceEventId()).isEqualTo(like.id());
             assertThat(notification.createdAt()).isEqualTo(like.occurredAt());
-            assertThat(notification.readAt()).isNull();
+            assertThat(seeder.groupOf(notification.id()).unread()).isTrue();
         });
         assertThat(seeder.processedEvents(like.id())).isEqualTo(1);
     }
@@ -248,7 +248,7 @@ class PostEventsRabbitMQListenerIT {
         seeder.seedNotification(NotificationType.COMMENT_LIKE, ACTOR_ID, OWNER_ID,
                 NotificationTarget.comment(POST_ID, commentId), false);
         seeder.seedNotification(NotificationType.COMMENT_REPLY, ACTOR_ID, OTHER_USER_ID,
-                NotificationTarget.comment(POST_ID, replyId), false);
+                NotificationTarget.reply(POST_ID, replyId, commentId), false);
         var replyPostComment = seeder.seedNotification(NotificationType.POST_COMMENT, OWNER_ID, OTHER_USER_ID,
                 NotificationTarget.comment(POST_ID, replyId), false);
         var unrelated = seeder.seedNotification(NotificationType.POST_COMMENT, OWNER_ID, OTHER_USER_ID,

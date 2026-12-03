@@ -68,7 +68,10 @@ public interface PushDeliveryJpaRepository extends JpaRepository<PushDeliveryEnt
             """, nativeQuery = true)
     Optional<PushDeliveryEntity> claimNextPending(@Param("notificationId") UUID notificationId);
 
-    /** The re-check before sending: LEFT JOINs, so a deleted notification or device reads as null columns. */
+    /**
+     * The re-check before sending: LEFT JOINs, so a deleted notification or device reads as null columns.
+     * The badge counts unread inbox items (notification_groups), not individual notifications.
+     */
     @Transactional(readOnly = true)
     @Query(value = """
             SELECT delivery.id AS deliveryId,
@@ -82,7 +85,7 @@ public interface PushDeliveryJpaRepository extends JpaRepository<PushDeliveryEnt
                    actor.username AS actorUsername,
                    comment.preview AS commentPreview,
                    collab.title AS collabTitle,
-                   (SELECT COUNT(*) FROM notifications unread
+                   (SELECT COUNT(*) FROM notification_groups unread
                      WHERE unread.recipient_id = notification.recipient_id AND unread.read_at IS NULL) AS unreadCount,
                    device.id AS deviceId,
                    device.user_id AS deviceUserId,

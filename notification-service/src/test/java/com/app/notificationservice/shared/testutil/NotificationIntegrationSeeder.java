@@ -13,6 +13,7 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.app.notificationservice.device.domain.enums.DevicePlatform;
+import com.app.notificationservice.notification.domain.enums.NotificationCategory;
 import com.app.notificationservice.notification.domain.enums.NotificationType;
 import com.app.notificationservice.notification.domain.model.Notification;
 import com.app.notificationservice.notification.domain.model.valueobj.ActorId;
@@ -21,7 +22,10 @@ import com.app.notificationservice.notification.domain.model.valueobj.RecipientI
 import com.app.notificationservice.notification.domain.model.valueobj.SourceEventId;
 import com.app.notificationservice.push.domain.enums.PushDeliveryStatus;
 
-/** Database setup and read-back shared by the integration tests (read models, notifications, devices, pushes). */
+/**
+ * Database setup and read-back shared by the integration tests (read models, notifications and their
+ * groups, devices, pushes).
+ */
 public final class NotificationIntegrationSeeder {
 
     private final JdbcTemplate jdbcTemplate;
@@ -31,8 +35,8 @@ public final class NotificationIntegrationSeeder {
     }
 
     public void reset() {
-        jdbcTemplate.execute("TRUNCATE TABLE notifications, users, blocks, posts, comments, collabs, processed_events, "
-                + "user_devices, push_deliveries");
+        jdbcTemplate.execute("TRUNCATE TABLE notifications, notification_groups, users, blocks, posts, comments, "
+                + "collabs, processed_events, user_devices, push_deliveries");
     }
 
     public void seedUser(UUID userId, String username, String accountStatus) {
@@ -72,24 +76,75 @@ public final class NotificationIntegrationSeeder {
                 Timestamp.from(Instant.parse("2026-01-01T00:00:00Z")));
     }
 
-    /** Inserts a notification of {@code type}; the target ids the type does not use must be null. */
+    /** Inserts a notification of {@code type} created now; see the overload. */
     public UUID seedNotification(
             NotificationType type,
             UUID recipientId,
             UUID actorId,
             NotificationTarget target,
             boolean read) {
+        return seedNotification(type, recipientId, actorId, target, Instant.now(), read);
+    }
+
+    /**
+     * Inserts a notification of {@code type} (the target ids the type does not use must be null) into its
+     * group, as the create path leaves them: the group is inserted or reused and recomputed from its
+     * notifications. {@code read} sets the read state of the whole group (inbox items are read, not rows).
+     */
+    public UUID seedNotification(
+            NotificationType type,
+            UUID recipientId,
+            UUID actorId,
+            NotificationTarget target,
+            Instant createdAt,
+            boolean read) {
         var notification = Notification.create(type, new SourceEventId(UUID.randomUUID()),
-                new RecipientId(recipientId), new ActorId(actorId), Objects.requireNonNull(target), Instant.now());
+                new RecipientId(recipientId), new ActorId(actorId), Objects.requireNonNull(target),
+                Objects.requireNonNull(createdAt));
         jdbcTemplate.update("""
                 INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, collab_id,
-                                           dedup_key, source_event_id, created_at, read_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                           dedup_key, source_event_id, created_at, group_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                 """,
                 notification.id().value(), recipientId, actorId, type.name(), target.postId(), target.commentId(),
                 target.collabId(), notification.dedupKey(), notification.sourceEventId().value(),
-                Timestamp.from(notification.createdAt()), read ? Timestamp.from(Instant.now()) : null);
+                Timestamp.from(notification.createdAt()));
+        var groupId = jdbcTemplate.queryForObject("""
+                INSERT INTO notification_groups (id, recipient_id, type, category, group_key, post_id, comment_id,
+                                                 collab_id, latest_notification_id, latest_actor_id, actor_count,
+                                                 last_activity_at, read_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, now())
+                ON CONFLICT (recipient_id, type, group_key) DO UPDATE
+                   SET latest_notification_id = notification_groups.latest_notification_id
+                RETURNING id
+                """, UUID.class,
+                UUID.randomUUID(), recipientId, type.name(), type.category().name(), notification.groupKey().value(),
+                target.postId(), target.commentId(), target.collabId(), notification.id().value(), actorId,
+                Timestamp.from(notification.createdAt()));
+        jdbcTemplate.update("UPDATE notifications SET group_id = ? WHERE id = ?", groupId, notification.id().value());
+        jdbcTemplate.update("""
+                UPDATE notification_groups grp
+                   SET latest_notification_id = latest.id,
+                       latest_actor_id = latest.actor_id,
+                       post_id = latest.post_id,
+                       comment_id = latest.comment_id,
+                       collab_id = latest.collab_id,
+                       actor_count = (SELECT COUNT(DISTINCT member.actor_id) FROM notifications member
+                                       WHERE member.group_id = grp.id),
+                       last_activity_at = (SELECT MAX(member.created_at) FROM notifications member
+                                            WHERE member.group_id = grp.id),
+                       read_at = ?
+                  FROM (SELECT id, actor_id, post_id, comment_id, collab_id FROM notifications
+                         WHERE group_id = ? ORDER BY created_at DESC, id DESC LIMIT 1) latest
+                 WHERE grp.id = ?
+                """, read ? Timestamp.from(Instant.now()) : null, groupId, groupId);
         return notification.id().value();
+    }
+
+    /** Marks the group read, as the mark-read endpoint will. */
+    public void markGroupRead(UUID groupId, Instant readAt) {
+        jdbcTemplate.update("UPDATE notification_groups SET read_at = ? WHERE id = ?",
+                Timestamp.from(Objects.requireNonNull(readAt)), Objects.requireNonNull(groupId));
     }
 
     /** Inserts a device with this token for the user; returns its id. */
@@ -151,6 +206,22 @@ public final class NotificationIntegrationSeeder {
         return notifications().stream().map(StoredNotification::id).toList();
     }
 
+    /** Every inbox item, newest activity first (the inbox order). */
+    public List<StoredNotificationGroup> groups() {
+        return jdbcTemplate.query("SELECT * FROM notification_groups ORDER BY last_activity_at DESC, id DESC",
+                NotificationIntegrationSeeder::toStoredNotificationGroup);
+    }
+
+    /** The group the notification belongs to. */
+    public StoredNotificationGroup groupOf(UUID notificationId) {
+        return jdbcTemplate.queryForObject("""
+                SELECT grp.*
+                  FROM notification_groups grp
+                  JOIN notifications notification ON notification.group_id = grp.id
+                 WHERE notification.id = ?
+                """, NotificationIntegrationSeeder::toStoredNotificationGroup, Objects.requireNonNull(notificationId));
+    }
+
     public int processedEvents(UUID eventId) {
         return jdbcTemplate.queryForObject("SELECT COUNT(*) FROM processed_events WHERE id = ?", Integer.class,
                 Objects.requireNonNull(eventId));
@@ -194,7 +265,6 @@ public final class NotificationIntegrationSeeder {
     }
 
     private static StoredNotification toStoredNotification(ResultSet resultSet, int rowNumber) throws SQLException {
-        var readAt = resultSet.getTimestamp("read_at");
         return new StoredNotification(
                 resultSet.getObject("id", UUID.class),
                 resultSet.getObject("recipient_id", UUID.class),
@@ -205,7 +275,27 @@ public final class NotificationIntegrationSeeder {
                 resultSet.getObject("collab_id", UUID.class),
                 resultSet.getObject("source_event_id", UUID.class),
                 resultSet.getTimestamp("created_at").toInstant(),
-                readAt == null ? null : readAt.toInstant()
+                resultSet.getObject("group_id", UUID.class)
+        );
+    }
+
+    private static StoredNotificationGroup toStoredNotificationGroup(ResultSet resultSet, int rowNumber)
+            throws SQLException {
+        return new StoredNotificationGroup(
+                resultSet.getObject("id", UUID.class),
+                resultSet.getObject("recipient_id", UUID.class),
+                NotificationType.valueOf(resultSet.getString("type")),
+                NotificationCategory.valueOf(resultSet.getString("category")),
+                resultSet.getString("group_key"),
+                resultSet.getObject("post_id", UUID.class),
+                resultSet.getObject("comment_id", UUID.class),
+                resultSet.getObject("collab_id", UUID.class),
+                resultSet.getObject("latest_notification_id", UUID.class),
+                resultSet.getObject("latest_actor_id", UUID.class),
+                resultSet.getInt("actor_count"),
+                toInstant(resultSet.getTimestamp("last_activity_at")),
+                toInstant(resultSet.getTimestamp("read_at")),
+                toInstant(resultSet.getTimestamp("created_at"))
         );
     }
 }

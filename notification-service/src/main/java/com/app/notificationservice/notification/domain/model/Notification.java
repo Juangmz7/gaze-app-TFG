@@ -7,6 +7,7 @@ import java.util.UUID;
 import com.app.notificationservice.notification.domain.enums.NotificationType;
 import com.app.notificationservice.notification.domain.exception.InvalidNotificationException;
 import com.app.notificationservice.notification.domain.model.valueobj.ActorId;
+import com.app.notificationservice.notification.domain.model.valueobj.GroupKey;
 import com.app.notificationservice.notification.domain.model.valueobj.NotificationId;
 import com.app.notificationservice.notification.domain.model.valueobj.NotificationTarget;
 import com.app.notificationservice.notification.domain.model.valueobj.RecipientId;
@@ -21,6 +22,7 @@ public final class Notification {
     private final NotificationType type;
     private final NotificationTarget target;
     private final Instant createdAt;
+    private final GroupKey groupKey;
 
     private Notification(
             SourceEventId sourceEventId,
@@ -36,6 +38,7 @@ public final class Notification {
         this.type = type;
         this.target = target;
         this.createdAt = require(createdAt, "createdAt").truncatedTo(ChronoUnit.MICROS);
+        this.groupKey = GroupKey.of(type, id, target, this.createdAt);
     }
 
     /** Builds a notification of any type through its factory; ids the type does not use must be null. */
@@ -54,8 +57,8 @@ public final class Notification {
             case POST_LIKE -> postLike(sourceEventId, recipientId, actorId, target.postId(), createdAt);
             case POST_COMMENT -> postComment(
                     sourceEventId, recipientId, actorId, target.postId(), target.commentId(), createdAt);
-            case COMMENT_REPLY -> commentReply(
-                    sourceEventId, recipientId, actorId, target.postId(), target.commentId(), createdAt);
+            case COMMENT_REPLY -> commentReply(sourceEventId, recipientId, actorId, target.postId(),
+                    target.commentId(), target.repliedCommentId(), createdAt);
             case COMMENT_LIKE -> commentLike(
                     sourceEventId, recipientId, actorId, target.postId(), target.commentId(), createdAt);
             case POST_SHARE -> postShare(sourceEventId, recipientId, actorId, target.postId(), createdAt);
@@ -101,9 +104,11 @@ public final class Notification {
             ActorId actorId,
             UUID postId,
             UUID replyCommentId,
+            UUID repliedCommentId,
             Instant createdAt) {
         return new Notification(sourceEventId, recipientId, actorId, NotificationType.COMMENT_REPLY,
-                NotificationTarget.comment(require(postId, "postId"), require(replyCommentId, "commentId")),
+                NotificationTarget.reply(require(postId, "postId"), require(replyCommentId, "commentId"),
+                        require(repliedCommentId, "repliedCommentId")),
                 createdAt);
     }
 
@@ -177,6 +182,11 @@ public final class Notification {
 
     public Instant createdAt() {
         return createdAt;
+    }
+
+    /** The inbox item this notification is aggregated into, together with its recipient and type. */
+    public GroupKey groupKey() {
+        return groupKey;
     }
 
     private static <T> T require(T value, String name) {
