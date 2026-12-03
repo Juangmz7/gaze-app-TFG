@@ -14,8 +14,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
 /**
- * Push delivery pipeline. {@code enabled} decides which {@code PushNotificationSender} exists, so it is
- * set in application.yaml (the native image evaluates it at build time). The dispatcher delays and the
+ * Push delivery pipeline. {@code enabled} selects the {@code PushNotificationSender} when the context
+ * starts (Firebase Cloud Messaging or the disabled sender), so it can be switched with an environment
+ * variable in the native image too; FCM's own keys are {@code notifications.push.fcm.*}. The dispatcher delays and the
  * retention cron / locks are read by the {@code @Scheduled}/{@code @SchedulerLock} annotations through
  * placeholders; they are bound here too so a malformed value fails at startup.
  */
@@ -24,7 +25,7 @@ import org.springframework.validation.annotation.Validated;
 @ConfigurationProperties(prefix = "notifications.push")
 public class PushProperties {
 
-    /** false: no provider; every delivery is closed as SKIPPED by the disabled sender. */
+    /** true: Firebase Cloud Messaging (credentials required); false: every delivery is closed as SKIPPED. */
     private boolean enabled = false;
 
     /** How long the provider keeps trying to reach an offline device. */

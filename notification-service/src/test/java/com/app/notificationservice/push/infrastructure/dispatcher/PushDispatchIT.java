@@ -45,10 +45,10 @@ import static org.assertj.core.api.Assertions.entry;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 
-/** The whole pipeline with push enabled and the fake sender: enqueue, immediate and scheduled dispatch. */
+/** The whole pipeline with the fake sender: enqueue, immediate and scheduled dispatch. */
 @ActiveProfiles("test")
 @Import({TestcontainersConfiguration.class, PushTestConfiguration.class})
-@SpringBootTest(properties = "notifications.push.enabled=true")
+@SpringBootTest
 class PushDispatchIT {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(20);

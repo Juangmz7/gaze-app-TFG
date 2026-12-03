@@ -37,14 +37,23 @@ outbox:
   cleanup:
     cron: "0 0 3 * * *"
 
-# --- Push notifications ---
-# No push provider yet: true only once a task adds a PushNotificationSender adapter
-# (false = DisabledPushNotificationSender closes every delivery as SKIPPED). It decides
-# which sender bean exists, so it must stay in this file (native image).
+# --- Push notifications (provider: Firebase Cloud Messaging, see push/infrastructure/fcm) ---
 notifications:
   push:
+    # Read when the context starts (not a build-time condition), so the native image can be switched with
+    # NOTIFICATIONS_PUSH_ENABLED=true. true sends through Firebase Cloud Messaging and requires `fcm`;
+    # false closes every delivery as SKIPPED and never touches Firebase or the credentials.
     enabled: false
     ttl: PT24H
+    # Firebase Cloud Messaging (only read when enabled). The service-account JSON is a file mounted from a
+    # Kubernetes Secret (never committed, never an env var value); a blank path with enabled=true stops startup.
+    fcm:
+      credentials-path: ${FCM_CREDENTIALS_PATH:}
+      project-id: ${FCM_PROJECT_ID:}
+      connect-timeout: PT5S
+      # Also the request write timeout. The SDK retries a 503 itself (up to 4 times, honouring Retry-After)
+      # before the dispatcher's own back-off applies.
+      read-timeout: PT10S
     # Scheduled (recovery) dispatcher; the immediate dispatch runs after each commit.
     # No ShedLock: claims use FOR UPDATE SKIP LOCKED.
     dispatcher:
