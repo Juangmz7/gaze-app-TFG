@@ -31,9 +31,9 @@ env:
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=dev
   # --- Push: Firebase Cloud Messaging (Secret notification-service-fcm required) ---
   NOTIFICATIONS_PUSH_ENABLED: "true"
-  # Project id of the dev Firebase project (the human creates it, see
-  # docs/notification-service.md "Push provider").
-  FCM_PROJECT_ID: CHANGE_ME-firebase-dev-project-id
+  # Project id of the dev Firebase project; must match the project_id of the
+  # service-account key in the Secret (docs/notification-service.md "Push provider").
+  FCM_PROJECT_ID: gaze-tfg
 
 # Local development values only (same as application-dev.yaml). Moved to
 # Vault together with the prod values.
