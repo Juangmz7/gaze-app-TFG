@@ -8,8 +8,9 @@
 #     either on Docker Engine in Ubuntu or on Docker Desktop with WSL integration
 #     enabled for this distro (it forwards published ports into the distro)
 #   - helm, curl, sudo
-#   - optional: the Firebase key at infra/local/app/secrets/fcm/service-account.json
-#     (app-secrets.sh turns it into the dev Secret; without it push fails in dev)
+#   - the Firebase service-account key at infra/local/app/secrets/fcm/service-account.json
+#     (app-secrets.sh turns it into the dev Secret; missing or of another project,
+#     the script stops before installing anything)
 # Run from the repository root:  ./infra/k8s/bootstrap/bootstrap.sh
 #
 # After this, Argo CD syncs everything else from git (branch main):
@@ -33,6 +34,7 @@ fail() { printf '\033[0;31m[FAIL]\033[0m  %s\n' "$1"; exit 1; }
 for bin in helm curl sudo ss; do
   command -v "$bin" >/dev/null 2>&1 || fail "$bin is not installed"
 done
+"${SCRIPT_DIR}/app-secrets.sh" --check
 ok "prerequisites"
 
 # --- Databases (out of the cluster, on this host) ----------------------------

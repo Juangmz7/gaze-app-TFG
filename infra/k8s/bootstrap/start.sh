@@ -5,7 +5,8 @@
 # It starts the databases of infra/local/compose.yaml (the cluster uses them),
 # re-enables k3s' autostart with WSL and waits for the node. The pods come back
 # on their own; Argo CD reconciles anything that drifted. It also syncs the
-# app Secrets that are not in git (app-secrets.sh: the Firebase key).
+# app Secrets that are not in git (app-secrets.sh: the Firebase key), and does
+# not start k3s at all when one of their files is missing or wrong.
 #
 # Then it leaves two port-forwards running in the background (WSL forwards its
 # localhost, so they open from the Windows browser too):
@@ -53,6 +54,8 @@ for bin in sudo ss kubectl; do
 done
 systemctl list-unit-files k3s.service 2>/dev/null | grep -q '^k3s\.service' \
   || fail "k3s is not installed: create the cluster with ./infra/k8s/bootstrap/bootstrap.sh"
+# App Secrets not in git (Firebase key): missing or wrong stops here, before k3s.
+"${SCRIPT_DIR}/app-secrets.sh" --check
 
 # --- Databases ---------------------------------------------------------------
 db_ports_missing() {  # prints the DB ports nothing listens on for every interface
