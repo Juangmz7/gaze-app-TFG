@@ -8,6 +8,8 @@
 #     either on Docker Engine in Ubuntu or on Docker Desktop with WSL integration
 #     enabled for this distro (it forwards published ports into the distro)
 #   - helm, curl, sudo
+#   - optional: the Firebase key at infra/local/app/secrets/fcm/service-account.json
+#     (app-secrets.sh turns it into the dev Secret; without it push fails in dev)
 # Run from the repository root:  ./infra/k8s/bootstrap/bootstrap.sh
 #
 # After this, Argo CD syncs everything else from git (branch main):
@@ -87,6 +89,9 @@ ok "Argo CD installed"
 
 kubectl apply -f "${SCRIPT_DIR}/root-app.yaml"
 ok "root Application applied: Argo CD now syncs infra/k8s/argocd from git"
+
+# App Secrets kept out of git (Firebase key), from git-ignored local files.
+"${SCRIPT_DIR}/app-secrets.sh"
 
 node_ip="$(hostname -I | awk '{print $1}')"
 cat <<EOF
