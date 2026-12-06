@@ -15,6 +15,12 @@ env:
   SPRING_RABBITMQ_HOST: rabbitmq.rabbitmq-dev.svc.cluster.local
   SPRING_RABBITMQ_PORT: "5672"
   SPRING_RABBITMQ_USERNAME: notification-service
+  # --- Azure Blob Storage (external: compose azurite) ---
+  # Same account and container as post-command-service and social-service. Read SAS are
+  # signed locally with Azurite's well-known key (application-dev.yaml): no call to Azurite,
+  # so no egress rule. The URL is the sslip.io name devices resolve.
+  AZURE_STORAGE_ACCOUNT_URL: http://azurite.dev.192-168-1-135.sslip.io:10000/devstoreaccount1
+  AZURE_STORAGE_CONTAINER: post-media-dev
   # --- Keycloak: tokens carry the public issuer; keys are fetched in-cluster ---
   SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: https://auth.dev.192-168-1-135.sslip.io/realms/auth-service
   SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak-service.keycloak-dev.svc.cluster.local:8080/realms/auth-service/protocol/openid-connect/certs
@@ -23,6 +29,11 @@ env:
   MANAGEMENT_OPENTELEMETRY_LOGGING_EXPORT_OTLP_ENDPOINT: http://gaze-collector.observability.svc.cluster.local:4318/v1/logs
   MANAGEMENT_OTLP_METRICS_EXPORT_URL: http://gaze-collector.observability.svc.cluster.local:4318/v1/metrics
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=dev
+  # --- Push: Firebase Cloud Messaging (Secret notification-service-fcm required) ---
+  NOTIFICATIONS_PUSH_ENABLED: "true"
+  # Project id of the dev Firebase project; must match the project_id of the
+  # service-account key in the Secret (docs/notification-service.md "Push provider").
+  FCM_PROJECT_ID: gaze-tfg
 
 # Local development values only (same as application-dev.yaml). Moved to
 # Vault together with the prod values.
@@ -66,3 +77,9 @@ networkPolicy:
     - name: postgres (5437)
       cidr: 10.42.0.1/32
       ports: [5437]
+    # Firebase Cloud Messaging and the Google OAuth token endpoint
+    # (fcm.googleapis.com, oauth2.googleapis.com: public, HTTPS only).
+    - name: google apis (fcm, oauth2)
+      cidr: 0.0.0.0/0
+      except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports: [443]

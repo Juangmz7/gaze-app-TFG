@@ -1,2 +1,4 @@
 .env
 **/venv/
+# Local push credentials (Firebase service-account key), see .env_template
+app/secrets/

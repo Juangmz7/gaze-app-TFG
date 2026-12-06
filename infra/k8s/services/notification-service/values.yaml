@@ -26,6 +26,27 @@ env:
   SPRING_APPLICATION_NAME: notification-service
   # A native executable (see the Dockerfile): JAVA_TOOL_OPTIONS has no effect. Its
   # heap is sized from the container's memory limit by itself.
+  # --- Push (Firebase Cloud Messaging) ---
+  # Read only when NOTIFICATIONS_PUSH_ENABLED=true (set per environment). The
+  # service-account JSON comes from the fcm-credentials volume below.
+  FCM_CREDENTIALS_PATH: /var/run/secrets/fcm/service-account.json
+  # --- Media read SAS (actor pictures, post covers in GET /api/notifications) ---
+  # azure.storage.read-sas-window, same rules as social-service / post-query-service: every
+  # URL signed in one window is byte-identical and stays valid for one more window.
+  # AZURE_STORAGE_ACCOUNT_URL and AZURE_STORAGE_CONTAINER are per environment, the same
+  # account and container as post-command-service.
+  MEDIA_READ_SAS_WINDOW: 24h
+
+# Firebase service-account key: Secret "notification-service-fcm" with one key,
+# service-account.json, mounted read-only (never in the image, never an env var
+# value). Creating it: docs/notification-service.md ("Push provider"). Optional so
+# the pod starts without it; with push enabled the service then stops at startup
+# with an explicit error naming notifications.push.fcm.credentials-path.
+secretVolumes:
+  - name: fcm-credentials
+    secretName: notification-service-fcm
+    mountPath: /var/run/secrets/fcm
+    optional: true
 
 httpRoute:
   enabled: true

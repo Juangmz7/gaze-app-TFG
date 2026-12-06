@@ -4,7 +4,8 @@
 #
 # It starts the databases of infra/local/compose.yaml (the cluster uses them),
 # re-enables k3s' autostart with WSL and waits for the node. The pods come back
-# on their own; Argo CD reconciles anything that drifted.
+# on their own; Argo CD reconciles anything that drifted. It also syncs the
+# app Secrets that are not in git (app-secrets.sh: the Firebase key).
 #
 # Then it leaves two port-forwards running in the background (WSL forwards its
 # localhost, so they open from the Windows browser too):
@@ -101,6 +102,9 @@ if [ "$no_autostart" = true ]; then
 else
   ok "k3s running"
 fi
+
+# --- App Secrets kept out of git (Firebase key) ------------------------------
+"${SCRIPT_DIR}/app-secrets.sh"
 
 # --- Port-forwards -----------------------------------------------------------
 # Each forward is a loop in its own session: `kubectl port-forward` exits when

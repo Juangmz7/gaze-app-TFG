@@ -101,6 +101,16 @@ securityContext:
 writableDirs:
   - /tmp
 
+# Secrets mounted read-only as files (credentials an SDK reads from a path, e.g.
+# a service-account JSON), never as env var values. Each Secret key becomes a
+# file named after the key under mountPath, readable by the pod's fsGroup.
+# optional: true lets the pod start without the Secret (the app then reports it).
+secretVolumes: []
+#  - name: fcm-credentials
+#    secretName: notification-service-fcm
+#    mountPath: /var/run/secrets/fcm
+#    optional: false
+
 serviceAccount:
   create: true
   name: ""

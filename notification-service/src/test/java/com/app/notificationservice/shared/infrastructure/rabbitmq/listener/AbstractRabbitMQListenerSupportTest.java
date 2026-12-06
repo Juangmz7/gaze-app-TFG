@@ -74,6 +74,36 @@ class AbstractRabbitMQListenerSupportTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessage("event.occurredAt must not be null");
     }
 
+    @Test
+    void shouldRejectAMissingRequiredFieldWithANonRetryableException() {
+        var listener = listener();
+
+        assertThatNoException().isThrownBy(() -> listener.require(UUID.randomUUID(), "postId"));
+        assertThatThrownBy(() -> listener.require(null, "postId"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("event.postId must not be null");
+    }
+
+    @Test
+    void shouldRejectMissingOrBlankText() {
+        var listener = listener();
+
+        assertThatNoException().isThrownBy(() -> listener.requireNonBlank("alice", "username"));
+        assertThatThrownBy(() -> listener.requireNonBlank(null, "username"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("event.username must not be null");
+        assertThatThrownBy(() -> listener.requireNonBlank("  ", "username"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("event.username must not be blank");
+    }
+
+    @Test
+    void shouldRejectARelationshipOfAUserWithThemselves() {
+        var listener = listener();
+        var userId = UUID.randomUUID();
+
+        assertThatNoException().isThrownBy(() -> listener.distinct(userId, UUID.randomUUID(), "follow"));
+        assertThatThrownBy(() -> listener.distinct(userId, userId, "follow"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("event follow users must be different");
+    }
+
     private TestListener listener() {
         return new TestListener(processedEventsRepository);
     }
@@ -98,6 +128,18 @@ class AbstractRabbitMQListenerSupportTest {
 
         void validate(Object event, UUID eventId, UUID correlationId, Instant occurredAt) {
             validateEventEnvelope(event, eventId, correlationId, occurredAt);
+        }
+
+        void require(Object value, String fieldName) {
+            requireField(value, fieldName);
+        }
+
+        void requireNonBlank(String value, String fieldName) {
+            requireText(value, fieldName);
+        }
+
+        void distinct(Object userId, Object otherUserId, String relationship) {
+            requireDistinctUsers(userId, otherUserId, relationship);
         }
     }
 }

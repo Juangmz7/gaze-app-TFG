@@ -85,11 +85,23 @@ Volumes backing writableDirs.
 - name: writable-{{ $i }}
   emptyDir: {}
 {{- end }}
+{{- range .Values.secretVolumes }}
+- name: {{ .name }}
+  secret:
+    secretName: {{ .secretName }}
+    defaultMode: 0440
+    optional: {{ .optional | default false }}
+{{- end }}
 {{- end }}
 
 {{- define "microservice.volumeMounts" -}}
 {{- range $i, $dir := .Values.writableDirs }}
 - name: writable-{{ $i }}
   mountPath: {{ $dir }}
+{{- end }}
+{{- range .Values.secretVolumes }}
+- name: {{ .name }}
+  mountPath: {{ .mountPath }}
+  readOnly: true
 {{- end }}
 {{- end }}

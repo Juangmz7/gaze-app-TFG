@@ -1,0 +1,23 @@
+info:
+  name: markNotificationsRead
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: https://api.dev.192-168-1-135.sslip.io/api/notifications/read
+  body:
+    type: json
+    data: |-
+      {
+        "ids": ["<item id from listNotifications>", "<another item id>"],
+        "upTo": "<newest createdAt among the loaded items, optional>"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false

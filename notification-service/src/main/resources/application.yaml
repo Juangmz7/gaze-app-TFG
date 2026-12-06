@@ -37,15 +37,59 @@ outbox:
   cleanup:
     cron: "0 0 3 * * *"
 
-# --- Push notifications ---
-# No push provider yet: true only once a task adds a PushNotificationSender adapter.
+# --- Push notifications (provider: Firebase Cloud Messaging, see push/infrastructure/fcm) ---
 notifications:
   push:
+    # Read when the context starts (not a build-time condition), so the native image can be switched with
+    # NOTIFICATIONS_PUSH_ENABLED=true. true sends through Firebase Cloud Messaging and requires `fcm`;
+    # false closes every delivery as SKIPPED and never touches Firebase or the credentials.
     enabled: false
+    ttl: PT24H
+    # Firebase Cloud Messaging (only read when enabled). The service-account JSON is a file mounted from a
+    # Kubernetes Secret (never committed, never an env var value); a blank path with enabled=true stops startup.
+    fcm:
+      credentials-path: ${FCM_CREDENTIALS_PATH:}
+      project-id: ${FCM_PROJECT_ID:}
+      connect-timeout: PT5S
+      # Also the request write timeout. The SDK retries a 503 itself (up to 4 times, honouring Retry-After)
+      # before the dispatcher's own back-off applies.
+      read-timeout: PT10S
+    # Scheduled (recovery) dispatcher; the immediate dispatch runs after each commit.
+    # No ShedLock: claims use FOR UPDATE SKIP LOCKED.
+    dispatcher:
+      fixed-delay-ms: 10000
+      initial-delay-ms: 10000
+      batch-size: 100
+      max-attempts: 5
+      lock-timeout: PT60S
+      initial-backoff: PT30S
+      max-backoff: PT30M
+    # One push per inbox item and burst: the first activity is pushed at once; later activity is coalesced
+    # into one trailing push due at max(last push + cooldown, min(now + quiet-period, first pending + max-wait)).
+    # quiet-period must not exceed max-wait.
+    grouping:
+      quiet-period: PT30S
+      max-wait: PT2M
+      cooldown: PT1M
+    # Deletes SENT / FAILED / SKIPPED deliveries older than `period`, daily at 03:30;
+    # each run deletes at most batch-size * max-batches-per-run rows.
+    retention:
+      cron: "0 30 3 * * *"
+      period: P7D
+      lock-at-most-for: PT55M
+      lock-at-least-for: PT5M
+      batch-size: 1000
+      max-batches-per-run: 50
 
 # --- RabbitMQ Bindings ---
-# Queues, bindings and routing keys are added with the listeners that consume them.
+# Only routing keys with a handler are bound (see RabbitMQConfig).
 rabbitmq:
+  queue:
+    user:
+      fast: q.notification-service.user.fast
+      slow: q.notification-service.user.slow
+    post: q.notification-service.post
+
   exchange:
     user:
       events: x.user.events
@@ -53,6 +97,49 @@ rabbitmq:
       events: x.post.events
     notification:
       events: x.notification.events
+
+  rk:
+    # --- user (social-service) ---
+    user:
+      registered: rk.user.registered
+      updated: rk.user.updated
+      deleted: rk.user.deleted
+      follow:
+        created: rk.user.follow.created
+        deleted: rk.user.follow.deleted
+      block:
+        created: rk.user.block.created
+        deleted: rk.user.block.deleted
+
+    # --- post (post-command-service) ---
+    post:
+      created: rk.post.created
+      updated: rk.post.updated
+      deleted: rk.post.deleted
+      like:
+        created: rk.post.like.created
+        deleted: rk.post.like.deleted
+      share:
+        created: rk.post.share.created
+        deleted: rk.post.share.deleted
+      comment:
+        created: rk.post.comment.created
+        updated: rk.post.comment.updated
+        deleted: rk.post.comment.deleted
+        like:
+          created: rk.post.comment.like.created
+          deleted: rk.post.comment.like.deleted
+      collab:
+        opened:
+          post-created: rk.post.collab.opened.post-created
+          existing-post: rk.post.collab.opened.existing-post
+        closed: rk.post.collab.closed
+        deleted: rk.post.collab.deleted
+        request:
+          created: rk.post.collab.request.created
+          accepted: rk.post.collab.request.accepted
+          declined: rk.post.collab.request.declined
+          deleted: rk.post.collab.request.deleted
 
 # --- Actuator (Kubernetes probes: /actuator/health/liveness and /readiness) ---
 management:

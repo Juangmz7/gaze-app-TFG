@@ -33,6 +33,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SecurityConfigIT {
 
     private static final String PROTECTED_PATH = "/api/notifications";
+    // No controller serves it (GET /api/notifications is the inbox list since task 72)
+    private static final String UNKNOWN_PATH = "/api/notifications/unknown/path";
     private static final String USER_ID = "8f9a3a6e-7c2a-4a8e-9b51-3f3d8f3c2d10";
 
     @MockitoBean
@@ -92,9 +94,9 @@ class SecurityConfigIT {
 
     @Test
     void shouldAnswer404WithTheSharedErrorBodyForAnAuthenticatedUnknownPath() throws Exception {
-        mockMvc.perform(get(PROTECTED_PATH).with(jwt().jwt(token -> token.subject(USER_ID))))
+        mockMvc.perform(get(UNKNOWN_PATH).with(jwt().jwt(token -> token.subject(USER_ID))))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value(ApiErrorCode.NOT_FOUND.name()))
-                .andExpect(jsonPath("$.path").value(PROTECTED_PATH));
+                .andExpect(jsonPath("$.path").value(UNKNOWN_PATH));
     }
 }

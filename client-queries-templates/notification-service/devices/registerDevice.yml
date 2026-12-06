@@ -1,0 +1,23 @@
+info:
+  name: registerDevice
+  type: http
+  seq: 1
+
+http:
+  method: PUT
+  url: https://api.dev.192-168-1-135.sslip.io/api/notifications/devices
+  body:
+    type: json
+    data: |-
+      {
+        "token": "<fcm-registration-token>",
+        "platform": "IOS"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
