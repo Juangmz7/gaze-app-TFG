@@ -19,8 +19,15 @@ import org.springframework.util.ClassUtils;
  * {@code MessagingServiceResponse}, {@code PlatformErrorResponse}, ...). firebase-admin ships no
  * reachability metadata (google-http-client and google-auth-library do), so every class of these packages
  * with a {@code @Key} field is registered, found at build time so an SDK upgrade cannot miss a new one.
+ * <p>
+ * {@code SdkUtils} also reads the SDK version from the {@value #SDK_VERSION_RESOURCE} classpath resource in
+ * its static initializer (the {@code X-Firebase-Client} header of every FCM request): without it in the
+ * image, the first send fails with {@code ExceptionInInitializerError} and every later one with
+ * {@code NoClassDefFoundError}.
  */
 class FcmRuntimeHints implements RuntimeHintsRegistrar {
+
+    static final String SDK_VERSION_RESOURCE = "admin_sdk.properties";
 
     static final List<String> JSON_MODEL_PACKAGES = List.of(
             "com/google/firebase/messaging",
@@ -30,6 +37,7 @@ class FcmRuntimeHints implements RuntimeHintsRegistrar {
 
     @Override
     public void registerHints(RuntimeHints hints, ClassLoader classLoader) {
+        hints.resources().registerPattern(SDK_VERSION_RESOURCE);
         for (var type : jsonModelClasses(classLoader)) {
             hints.reflection().registerType(type,
                     MemberCategory.ACCESS_DECLARED_FIELDS, MemberCategory.INVOKE_DECLARED_CONSTRUCTORS);

@@ -37,6 +37,15 @@ class FcmRuntimeHintsTest {
     }
 
     @Test
+    void shouldRegisterTheSdkVersionResourceReadBySdkUtils() {
+        new FcmRuntimeHints().registerHints(hints, getClass().getClassLoader());
+
+        assertThat(getClass().getClassLoader().getResource(FcmRuntimeHints.SDK_VERSION_RESOURCE)).isNotNull();
+        assertThat(RuntimeHintsPredicates.resource().forResource(FcmRuntimeHints.SDK_VERSION_RESOURCE))
+                .accepts(hints);
+    }
+
+    @Test
     void shouldNotRegisterClassesWithoutJsonFields() {
         new FcmRuntimeHints().registerHints(hints, getClass().getClassLoader());
 
