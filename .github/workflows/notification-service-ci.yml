@@ -56,8 +56,9 @@ jobs:
         with:
           context: notification-service
           file: notification-service/Dockerfile
-          # native-image takes most of the runner's 16 GB by default; 10 GB of heap is enough
-          build-args: NATIVE_IMAGE_OPTIONS=-J-Xmx10g
+          # native-image takes most of the runner's 16 GB by default. 10 GB of heap ran out in the compile
+          # phase (peak RSS was already 10.6 GB), so it gets 12 GB, leaving ~4 GB to Docker and the runner
+          build-args: NATIVE_IMAGE_OPTIONS=-J-Xmx12g
           push: false
           cache-from: type=gha,scope=juangmz7/notification-service
           cache-to: type=gha,mode=max,scope=juangmz7/notification-service
@@ -70,5 +71,5 @@ jobs:
       image: juangmz7/notification-service
       context: notification-service
       dockerfile: notification-service/Dockerfile
-      build-args: NATIVE_IMAGE_OPTIONS=-J-Xmx10g
+      build-args: NATIVE_IMAGE_OPTIONS=-J-Xmx12g
     secrets: inherit
